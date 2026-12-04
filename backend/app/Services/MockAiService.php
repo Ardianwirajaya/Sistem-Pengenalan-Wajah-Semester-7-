@@ -34,6 +34,13 @@ class MockAiService
             'session_id' => $sessionId,
             'model_version' => 'mock-v1',
             'processing_time_ms' => rand(800, 2000),
+            'liveness' => [
+                'ear' => 0.28,
+                'blink_detected' => true,
+                'yaw' => 0.0,
+                'pitch' => 0.0,
+                'is_live_frame' => true,
+            ],
             'faces' => $faces,
         ];
     }

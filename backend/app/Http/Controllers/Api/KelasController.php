@@ -41,7 +41,37 @@ class KelasController extends Controller
 
     public function show(Kelas $kelas)
     {
-        return $kelas->load('course', 'schedules');
+        return $kelas->load('course', 'schedules', 'students');
+    }
+
+    public function enrollStudents(Request $request, Kelas $kelas)
+    {
+        $data = $request->validate([
+            'student_ids' => 'required|array',
+            'student_ids.*' => 'integer|exists:students,id',
+            'replace' => 'sometimes|boolean',
+        ]);
+
+        if ($request->boolean('replace', false)) {
+            $kelas->students()->sync($data['student_ids']);
+        } else {
+            $kelas->students()->syncWithoutDetaching($data['student_ids']);
+        }
+
+        return response()->json([
+            'message' => 'Daftar mahasiswa kelas berhasil diperbarui.',
+            'kelas' => $kelas->load('course', 'students'),
+        ]);
+    }
+
+    public function removeStudent(Kelas $kelas, \App\Models\Student $student)
+    {
+        $kelas->students()->detach($student->id);
+
+        return response()->json([
+            'message' => 'Mahasiswa dikeluarkan dari kelas.',
+            'kelas' => $kelas->load('course', 'students'),
+        ]);
     }
 
     public function update(Request $request, Kelas $kelas)

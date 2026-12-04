@@ -2,45 +2,47 @@
 
 namespace Database\Seeders;
 
-use App\Models\User;
-use App\Models\Student;
+use App\Models\ClassSchedule;
 use App\Models\Course;
 use App\Models\Kelas;
-use App\Models\ClassSchedule;
 use App\Models\MlModel;
+use App\Models\Student;
+use App\Models\StudentFace;
+use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 
 class DatabaseSeeder extends Seeder
 {
     public function run(): void
     {
-        // 1. Users
-        User::firstOrCreate(
+        // 1. Staff Users (idempotent)
+        User::updateOrCreate(
             ['email' => 'admin@example.com'],
             [
                 'name' => 'Admin Sistem',
-                'password' => 'password',
+                'password' => Hash::make('password'),
                 'role' => 'admin',
                 'is_active' => true,
             ]
         );
 
-        User::firstOrCreate(
+        User::updateOrCreate(
             ['email' => 'budi@example.com'],
             [
                 'name' => 'Dr. Budi Santoso',
-                'password' => 'password',
+                'password' => Hash::make('password'),
                 'role' => 'dosen',
                 'is_active' => true,
             ]
         );
 
-        User::firstOrCreate(
+        User::updateOrCreate(
             ['email' => 'siti@example.com'],
             [
                 'name' => 'Ir. Siti Nurhaliza',
-                'password' => 'password',
+                'password' => Hash::make('password'),
                 'role' => 'dosen',
                 'is_active' => true,
             ]
@@ -68,50 +70,82 @@ class DatabaseSeeder extends Seeder
         );
 
         // 4. Class schedules
-        ClassSchedule::firstOrCreate(['class_id' => $if1a->id, 'day' => 'Senin', 'start_time' => '08:00', 'end_time' => '09:40'], ['room' => 'R.301']);
-        ClassSchedule::firstOrCreate(['class_id' => $if1a->id, 'day' => 'Rabu',  'start_time' => '13:00', 'end_time' => '14:40'], ['room' => 'Lab.2']);
-        ClassSchedule::firstOrCreate(['class_id' => $if2a->id, 'day' => 'Selasa','start_time' => '10:00', 'end_time' => '11:40'], ['room' => 'R.205']);
-        ClassSchedule::firstOrCreate(['class_id' => $if3a->id, 'day' => 'Kamis', 'start_time' => '08:00', 'end_time' => '09:40'], ['room' => 'Lab.3']);
+        ClassSchedule::firstOrCreate(['class_id' => $if1a->id, 'day' => 'Senin',  'start_time' => '08:00'], ['end_time' => '09:40', 'room' => 'R.301']);
+        ClassSchedule::firstOrCreate(['class_id' => $if1a->id, 'day' => 'Rabu',   'start_time' => '13:00'], ['end_time' => '14:40', 'room' => 'Lab.2']);
+        ClassSchedule::firstOrCreate(['class_id' => $if2a->id, 'day' => 'Selasa', 'start_time' => '10:00'], ['end_time' => '11:40', 'room' => 'R.205']);
+        ClassSchedule::firstOrCreate(['class_id' => $if3a->id, 'day' => 'Kamis',  'start_time' => '08:00'], ['end_time' => '09:40', 'room' => 'Lab.3']);
 
-        // 5. Students (termasuk 10 identitas dari ai-service/Mutiara/train)
+        // 5. Students (matching folder names in ai-service/train/)
         $students = [
-            ['nim' => '2025001', 'name' => 'Ahmad Fauzi',      'email' => 'ahmad@student.example.com'],
-            ['nim' => '2025002', 'name' => 'Budi Rahmawan',    'email' => 'budir@student.example.com'],
-            ['nim' => '2025003', 'name' => 'Citra Dewi',       'email' => 'citra@student.example.com'],
-            ['nim' => '2025004', 'name' => 'Dimas Pratama',    'email' => 'dimas@student.example.com'],
-            ['nim' => '2025005', 'name' => 'Eka Putri',        'email' => 'eka@student.example.com'],
-            ['nim' => '2025006', 'name' => 'Fajar Nugroho',    'email' => 'fajar@student.example.com'],
-            ['nim' => '2025007', 'name' => 'Gita Lestari',     'email' => 'gita@student.example.com'],
-            ['nim' => '2025008', 'name' => 'Hendra Wijaya',    'email' => 'hendra@student.example.com'],
-            ['nim' => '2025009', 'name' => 'Indah Permata',    'email' => 'indah@student.example.com'],
-            ['nim' => '2025010', 'name' => 'Joko Susilo',      'email' => 'joko@student.example.com'],
-            ['nim' => '2025011', 'name' => 'Kartika Sari',     'email' => 'kartika@student.example.com'],
-            ['nim' => '2025012', 'name' => 'Lukman Hakim',     'email' => 'lukman@student.example.com'],
-            ['nim' => '2025013', 'name' => 'Maya Anggraini',   'email' => 'maya@student.example.com'],
-            ['nim' => '2025014', 'name' => 'Nanda Kurniawan',  'email' => 'nanda@student.example.com'],
-            ['nim' => '2025015', 'name' => 'Olivia Rahayu',    'email' => 'olivia@student.example.com'],
-            ['nim' => '2025101', 'name' => 'Ardian',           'email' => 'ardian@student.example.com'],
-            ['nim' => '2025102', 'name' => 'Arsy',             'email' => 'arsy@student.example.com'],
-            ['nim' => '2025103', 'name' => 'Aulia',            'email' => 'aulia@student.example.com'],
-            ['nim' => '2025104', 'name' => 'Deni',             'email' => 'deni@student.example.com'],
-            ['nim' => '2025105', 'name' => 'Dika',             'email' => 'dika@student.example.com'],
-            ['nim' => '2025106', 'name' => 'Giska',            'email' => 'giska@student.example.com'],
-            ['nim' => '2025107', 'name' => 'Mutiara',          'email' => 'mutiara@student.example.com'],
-            ['nim' => '2025108', 'name' => 'Nathasa',          'email' => 'nathasa@student.example.com'],
-            ['nim' => '2025109', 'name' => 'Nikolas',          'email' => 'nikolas@student.example.com'],
-            ['nim' => '2025110', 'name' => 'Putri',            'email' => 'putri@student.example.com'],
+            ['nim' => '2025001', 'name' => 'Ardian',  'email' => 'ardian@student.example.com'],
+            ['nim' => '2025002', 'name' => 'Arsy',    'email' => 'arsy@student.example.com'],
+            ['nim' => '2025003', 'name' => 'Aulia',   'email' => 'aulia@student.example.com'],
+            ['nim' => '2025004', 'name' => 'Deni',    'email' => 'deni@student.example.com'],
+            ['nim' => '2025005', 'name' => 'Dika',    'email' => 'dika@student.example.com'],
+            ['nim' => '2025006', 'name' => 'Giska',   'email' => 'giska@student.example.com'],
+            ['nim' => '2025007', 'name' => 'Mutiara', 'email' => 'mutiara@student.example.com'],
+            ['nim' => '2025008', 'name' => 'Nathasa', 'email' => 'nathasa@student.example.com'],
+            ['nim' => '2025009', 'name' => 'Nikolas', 'email' => 'nikolas@student.example.com'],
+            ['nim' => '2025010', 'name' => 'Putri',   'email' => 'putri@student.example.com'],
         ];
 
         foreach ($students as $s) {
-            Student::firstOrCreate(
-                ['nim' => $s['nim']],
-                [
-                    'name' => $s['name'],
-                    'email' => $s['email'],
-                    'program_study' => 'Informatika',
-                    'is_active' => true,
-                ]
-            );
+            $student = Student::withTrashed()->where('nim', $s['nim'])->first();
+            $attrs = [
+                'nim' => $s['nim'],
+                'name' => $s['name'],
+                'email' => $s['email'],
+                'program_study' => 'Informatika',
+                'is_active' => true,
+            ];
+
+            if ($student) {
+                if ($student->trashed()) {
+                    $student->restore();
+                }
+                $student->update($attrs);
+            } else {
+                $student = Student::create($attrs);
+            }
+
+            $trainDir = base_path("../ai-service/train/{$student->name}");
+            if (! is_dir($trainDir) || app()->runningUnitTests() || $student->faces()->exists()) {
+                continue;
+            }
+
+            $files = glob($trainDir . '/*.{jpg,jpeg,png,webp,JPG,JPEG,PNG,WEBP}', GLOB_BRACE);
+            if (! empty($files)) {
+                $samplePath = $files[0];
+                $ext = strtolower(pathinfo($samplePath, PATHINFO_EXTENSION)) ?: 'jpg';
+                $objectKey = "students/{$student->id}/faces/sample.{$ext}";
+
+                try {
+                    Storage::disk('minio')->put($objectKey, file_get_contents($samplePath));
+                    StudentFace::create([
+                        'student_id' => $student->id,
+                        'object_key' => $objectKey,
+                        'embedding' => null,
+                        'model_version' => 'arcface-yolov11',
+                        'is_primary' => true,
+                    ]);
+                } catch (\Throwable) {
+                    // Skip MinIO seed if object storage is unreachable
+                }
+            }
+        }
+
+        // Pastikan seluruh mahasiswa di tabel students memiliki/diperbarui akun user (role=mahasiswa, password=NPM)
+        $allStudents = Student::with('user')->get();
+        $allStudents->each(function (Student $student) {
+            $student->ensureUserAccount(true);
+        });
+
+        // Daftarkan mahasiswa ke kelas aktif agar Auto-Alpha bekerja saat sesi ditutup
+        $studentIds = $allStudents->pluck('id')->all();
+        if (! empty($studentIds)) {
+            $if1a->students()->syncWithoutDetaching($studentIds);
+            $if2a->students()->syncWithoutDetaching($studentIds);
+            $if3a->students()->syncWithoutDetaching($studentIds);
         }
 
         // 6. ML models

@@ -6,8 +6,29 @@ use Illuminate\Database\Eloquent\Model;
 
 class AttendanceSession extends Model
 {
-    protected $fillable = ['class_schedule_id', 'date', 'opened_by', 'status'];
-    protected $casts = ['date' => 'date'];
+    protected $fillable = [
+        'class_schedule_id',
+        'date',
+        'waktu_mulai',
+        'batas_terlambat_menit',
+        'waktu_selesai',
+        'opened_by',
+        'status',
+        'closed_at',
+    ];
+
+    protected $casts = [
+        'date' => 'date',
+        'waktu_mulai' => 'datetime',
+        'batas_terlambat_menit' => 'integer',
+        'waktu_selesai' => 'datetime',
+        'closed_at' => 'datetime',
+    ];
+
+    public function isOpen(): bool
+    {
+        return in_array($this->status, ['open', 'active'], true);
+    }
 
     public function schedule()
     {

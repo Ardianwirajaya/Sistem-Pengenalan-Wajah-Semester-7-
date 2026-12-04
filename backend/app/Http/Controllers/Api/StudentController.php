@@ -33,6 +33,11 @@ class StudentController extends Controller
 
     public function store(Request $request)
     {
+        $request->merge([
+            'nim' => trim((string) $request->input('nim', '')),
+            'name' => trim((string) $request->input('name', '')),
+        ]);
+
         $data = $request->validate([
             'nim' => 'required|string|max:50|unique:students,nim',
             'name' => 'required|string|max:255',
@@ -42,8 +47,9 @@ class StudentController extends Controller
         ]);
 
         $student = Student::create($data);
+        $student->ensureUserAccount(true);
 
-        return response()->json($student, 201);
+        return response()->json($student->fresh(), 201);
     }
 
     public function show(Student $student)
@@ -62,6 +68,19 @@ class StudentController extends Controller
         ]);
 
         $student->update($data);
+
+        if ($student->user) {
+            $userUpdates = [];
+            if (array_key_exists('name', $data)) {
+                $userUpdates['name'] = $data['name'];
+            }
+            if (array_key_exists('is_active', $data)) {
+                $userUpdates['is_active'] = $data['is_active'];
+            }
+            if (! empty($userUpdates)) {
+                $student->user->update($userUpdates);
+            }
+        }
 
         return $student->fresh();
     }
