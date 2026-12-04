@@ -193,6 +193,60 @@ class RecognitionReportApiTest extends TestCase
             ]);
     }
 
+    public function test_preview_recognition_returns_liveness_payload(): void
+    {
+        Storage::fake('minio');
+        $this->makeStudents(2);
+        $session = $this->makeSession();
+
+        $response = $this->auth()->post('/api/recognitions', [
+            'attendance_session_id' => $session->id,
+            'photo' => UploadedFile::fake()->image('frame.jpg'),
+            'record' => 0,
+        ]);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('preview', true)
+            ->assertJsonStructure([
+                'liveness' => ['ear', 'blink_detected', 'yaw', 'pitch', 'is_live_frame'],
+            ]);
+    }
+
+    public function test_record_recognition_requires_liveness_verification(): void
+    {
+        Storage::fake('minio');
+        $this->makeStudents(2);
+        $session = $this->makeSession();
+        $student = Student::first();
+
+        $blocked = $this->auth()->post('/api/recognitions', [
+            'attendance_session_id' => $session->id,
+            'photo' => UploadedFile::fake()->image('spoof.jpg'),
+            'record' => 1,
+            'auto_record' => 1,
+            'student_id' => $student->id,
+            'liveness_verified' => 0,
+        ]);
+
+        $blocked->assertStatus(422)
+            ->assertJsonPath('message', 'Verifikasi liveness gagal (terdeteksi gambar statis)');
+
+        $verified = $this->auth()->post('/api/recognitions', [
+            'attendance_session_id' => $session->id,
+            'photo' => UploadedFile::fake()->image('live.jpg'),
+            'record' => 1,
+            'auto_record' => 1,
+            'student_id' => $student->id,
+            'liveness_verified' => 1,
+        ]);
+
+        $verified->assertStatus(201);
+        $this->assertDatabaseHas('attendance_details', [
+            'attendance_session_id' => $session->id,
+            'student_id' => $student->id,
+        ]);
+    }
+
     public function test_logout_revokes_current_token(): void
     {
         $this->auth()->postJson('/api/auth/logout')->assertStatus(200);
