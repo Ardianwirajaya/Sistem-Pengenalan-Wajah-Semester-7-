@@ -1,4 +1,9 @@
 services:
+  workspace:
+    image: mcr.microsoft.com/devcontainers/universal:2
+    volumes:
+      - ..:/workspaces:cached
+    command: sleep infinity
   postgres:
     image: pgvector/pgvector:pg16
     environment:

@@ -1,0 +1,43 @@
+{
+  "name": "Student Face Recognition Full Stack",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "workspace",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "features": {
+    "ghcr.io/devcontainers/features/php:1": {
+      "version": "8.3",
+      "extensions": [
+        "pdo_pgsql",
+        "pgsql",
+        "intl",
+        "zip",
+        "gd",
+        "bcmath",
+        "redis"
+      ]
+    },
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.11"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "lts"
+    },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "version": "latest",
+      "moby": true
+    }
+  },
+  "forwardPorts": [8000, 5173, 5432, 6379, 9000, 9001, 8001],
+  "postCreateCommand": "cd backend && composer install && cp .env.example .env && php artisan key:generate && php artisan migrate --seed || true",
+  "postStartCommand": "cd backend && php artisan serve --host=0.0.0.0 --port=8000 & cd ai-service && pip install -r requirements.txt && uvicorn main:app --host=0.0.0.0 --port=8001 --reload &",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "bmewburn.vscode-intelephense-client",
+        "ms-python.python",
+        "ms-azuretools.vscode-docker"
+      ]
+    }
+  },
+  "remoteUser": "vscode"
+}
