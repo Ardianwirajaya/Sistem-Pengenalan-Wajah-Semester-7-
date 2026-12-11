@@ -1,6 +1,6 @@
 {
   "name": "Student Face Recognition Full Stack",
-  "dockerComposeFile": "docker-compose.yml",
+  "dockerComposeFile": "../docker-compose.yml",
   "service": "workspace",
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "features": {
