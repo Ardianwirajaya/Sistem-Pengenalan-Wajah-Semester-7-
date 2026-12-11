@@ -10,38 +10,50 @@ import {
 } from 'react-native';
 
 export const COLORS = {
-  primary: '#2563EB',
-  primaryDark: '#1E40AF',
-  primarySoft: '#EFF6FF',
-  bg: '#F1F5F9',
+  primary: '#4F46E5',
+  primaryDark: '#4338CA',
+  primarySoft: '#EEF2FF',
+  sky: '#0EA5E9',
+  skySoft: '#F0F9FF',
+  skyDark: '#0369A1',
+  bg: '#F8FAFC',
   surface: '#FFFFFF',
   border: '#E2E8F0',
   text: '#0F172A',
   muted: '#64748B',
-  success: '#16A34A',
-  successSoft: '#DCFCE7',
+  success: '#059669',
+  successSoft: '#ECFDF5',
   warning: '#D97706',
-  warningSoft: '#FEF3C7',
-  danger: '#DC2626',
-  dangerSoft: '#FEE2E2',
+  warningSoft: '#FFFBEB',
+  danger: '#E11D48',
+  dangerSoft: '#FFF1F2',
 } as const;
 
 const BADGE_VARIANTS: Record<string, { bg: string; fg: string; label?: string }> = {
   open: { bg: COLORS.successSoft, fg: COLORS.success, label: 'OPEN' },
-  closed: { bg: '#E2E8F0', fg: '#334155', label: 'CLOSED' },
+  active: { bg: COLORS.successSoft, fg: COLORS.success, label: 'AKTIF' },
+  scheduled: { bg: COLORS.skySoft, fg: COLORS.skyDark, label: 'SCHEDULED' },
+  closed: { bg: '#F1F5F9', fg: '#475569', label: 'CLOSED' },
   cancelled: { bg: COLORS.dangerSoft, fg: COLORS.danger, label: 'CANCELLED' },
   matched: { bg: COLORS.successSoft, fg: COLORS.success, label: 'MATCHED' },
   unknown: { bg: COLORS.warningSoft, fg: COLORS.warning, label: 'UNKNOWN' },
   present: { bg: COLORS.successSoft, fg: COLORS.success, label: 'HADIR' },
-  excused: { bg: COLORS.primarySoft, fg: COLORS.primaryDark, label: 'IZIN' },
-  absent: { bg: COLORS.dangerSoft, fg: COLORS.danger, label: 'ALPA' },
+  hadir: { bg: COLORS.successSoft, fg: COLORS.success, label: 'HADIR' },
+  late: { bg: COLORS.warningSoft, fg: COLORS.warning, label: 'TERLAMBAT' },
+  terlambat: { bg: COLORS.warningSoft, fg: COLORS.warning, label: 'TERLAMBAT' },
+  excused: { bg: COLORS.skySoft, fg: COLORS.skyDark, label: 'IZIN' },
+  izin: { bg: COLORS.skySoft, fg: COLORS.skyDark, label: 'IZIN' },
+  absent: { bg: COLORS.dangerSoft, fg: COLORS.danger, label: 'ALPHA' },
+  alpha: { bg: COLORS.dangerSoft, fg: COLORS.danger, label: 'ALPHA' },
   completed: { bg: COLORS.successSoft, fg: COLORS.success, label: 'SELESAI' },
   processing: { bg: COLORS.primarySoft, fg: COLORS.primaryDark, label: 'MEMPROSES' },
   queued: { bg: COLORS.warningSoft, fg: COLORS.warning, label: 'ANTREAN' },
   failed: { bg: COLORS.dangerSoft, fg: COLORS.danger, label: 'GAGAL' },
   primary: { bg: COLORS.primarySoft, fg: COLORS.primaryDark },
-  active: { bg: COLORS.successSoft, fg: COLORS.success, label: 'AKTIF' },
-  inactive: { bg: '#E2E8F0', fg: '#475569', label: 'NONAKTIF' },
+  admin: { bg: COLORS.primarySoft, fg: COLORS.primaryDark, label: 'ADMIN' },
+  dosen: { bg: COLORS.primarySoft, fg: COLORS.primaryDark, label: 'DOSEN' },
+  mahasiswa: { bg: COLORS.skySoft, fg: COLORS.skyDark, label: 'MAHASISWA' },
+  inactive: { bg: '#F1F5F9', fg: '#475569', label: 'NONAKTIF' },
   blur: { bg: COLORS.warningSoft, fg: COLORS.warning, label: 'WAJAH BLUR' },
   occluded: { bg: COLORS.dangerSoft, fg: COLORS.danger, label: 'WAJAH TERTUTUP' },
   low_resolution: { bg: COLORS.warningSoft, fg: COLORS.warning, label: 'RESOLUSI RENDAH' },
@@ -55,7 +67,7 @@ export function StatusBadge({
   status: string;
   label?: string;
 }) {
-  const palette = BADGE_VARIANTS[status.toLowerCase()] ?? { bg: '#E2E8F0', fg: '#334155' };
+  const palette = BADGE_VARIANTS[status.toLowerCase()] ?? { bg: '#F1F5F9', fg: '#334155' };
   return (
     <View style={[styles.badge, { backgroundColor: palette.bg }]}>
       <Text style={[styles.badgeText, { color: palette.fg }]}>
@@ -128,7 +140,7 @@ export function Banner({
   onDismiss,
 }: {
   message: string | null;
-  tone?: 'error' | 'success' | 'info';
+  tone?: 'error' | 'success' | 'info' | 'warning';
   onDismiss?: () => void;
 }) {
   if (!message) return null;
@@ -136,14 +148,18 @@ export function Banner({
     tone === 'success'
       ? COLORS.successSoft
       : tone === 'info'
-        ? COLORS.primarySoft
-        : COLORS.dangerSoft;
+        ? COLORS.skySoft
+        : tone === 'warning'
+          ? COLORS.warningSoft
+          : COLORS.dangerSoft;
   const fg =
     tone === 'success'
       ? COLORS.success
       : tone === 'info'
-        ? COLORS.primaryDark
-        : COLORS.danger;
+        ? COLORS.skyDark
+        : tone === 'warning'
+          ? COLORS.warning
+          : COLORS.danger;
 
   return (
     <View style={[styles.banner, { backgroundColor: bg, borderColor: fg }]}>
@@ -169,26 +185,26 @@ export function SectionTitle({ title, subtitle }: { title: string; subtitle?: st
 const styles = StyleSheet.create({
   card: {
     backgroundColor: COLORS.surface,
-    borderRadius: 14,
-    padding: 14,
+    borderRadius: 16,
+    padding: 15,
     borderWidth: 1,
     borderColor: COLORS.border,
     marginBottom: 12,
   },
   badge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 999,
     alignSelf: 'flex-start',
   },
   badgeText: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.3,
   },
   btn: {
     minHeight: 44,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 10,
     alignItems: 'center',
@@ -206,7 +222,7 @@ const styles = StyleSheet.create({
   btnOutline: {
     backgroundColor: COLORS.surface,
     borderWidth: 1,
-    borderColor: COLORS.primary,
+    borderColor: COLORS.border,
   },
   btnDisabled: {
     opacity: 0.5,
@@ -215,8 +231,8 @@ const styles = StyleSheet.create({
     opacity: 0.85,
   },
   btnText: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
   },
   btnTextLight: {
     color: '#FFFFFF',
@@ -225,7 +241,7 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
   },
   banner: {
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -236,9 +252,10 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   bannerText: {
-    fontSize: 13,
-    fontWeight: '500',
+    fontSize: 12,
+    fontWeight: '600',
     flex: 1,
+    lineHeight: 17,
   },
   bannerClose: {
     fontSize: 12,
@@ -248,7 +265,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   sectionTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
     color: COLORS.text,
   },

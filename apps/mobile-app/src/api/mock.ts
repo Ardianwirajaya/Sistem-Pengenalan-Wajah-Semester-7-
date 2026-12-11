@@ -484,12 +484,18 @@ export const mockApi = {
             nim: d.student?.nim ?? null,
             name: d.student?.name ?? null,
             present: 0,
+            late: 0,
             absent: 0,
             excused: 0,
             unknown: 0,
           };
         }
-        byStudent[d.student_id][d.status] += 1;
+        const row = byStudent[d.student_id];
+        if (d.status === 'present' || d.status === 'Hadir') row.present += 1;
+        else if (d.status === 'late' || d.status === 'Terlambat') row.late = (row.late ?? 0) + 1;
+        else if (d.status === 'absent' || d.status === 'Alpha') row.absent += 1;
+        else if (d.status === 'excused' || d.status === 'Izin') row.excused += 1;
+        else row.unknown += 1;
       }
     }
 

@@ -12,6 +12,7 @@ export const USE_MOCK_API = false;
 const STORAGE_KEYS = {
   baseUrl: 'spw_api_base_url',
   apiKey: 'spw_api_bearer_token',
+  aiServiceUrl: 'spw_ai_service_url',
 } as const;
 
 const FALLBACK_BASE_URL = 'http://localhost:8000/api';
@@ -19,6 +20,19 @@ const FALLBACK_BASE_URL = 'http://localhost:8000/api';
 export function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   return trimmed || FALLBACK_BASE_URL;
+}
+
+export function deriveDefaultAiUrl(apiBaseUrl: string): string {
+  const envUrl = process.env.EXPO_PUBLIC_AI_URL?.trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  const clean = normalizeBaseUrl(apiBaseUrl);
+  if (/:\d+\/api$/.test(clean)) {
+    return clean.replace(/:\d+\/api$/, ':8001');
+  }
+  if (/\/api$/.test(clean)) {
+    return `${clean.replace(/\/api$/, '')}:8001`;
+  }
+  return 'http://localhost:8001';
 }
 
 export const DEFAULT_BASE_URL = normalizeBaseUrl(
@@ -30,12 +44,18 @@ export const BASE_URL_PRESETS = [
   { label: 'Android Emulator', url: 'http://10.0.2.2:8000/api' },
 ] as const;
 
+export const AI_URL_PRESETS = [
+  { label: 'Localhost AI (:8001)', url: 'http://localhost:8001' },
+  { label: 'Android Emulator AI (:8001)', url: 'http://10.0.2.2:8001' },
+] as const;
+
 export interface User {
   id: number;
   name: string;
   email: string;
-  role: 'admin' | 'dosen' | string;
+  role: 'admin' | 'dosen' | 'mahasiswa' | string;
   is_active?: boolean;
+  student?: Student | null;
 }
 
 export interface Course {
@@ -54,6 +74,8 @@ export interface Kelas {
   academic_year: string;
   is_active: boolean;
   course?: Course;
+  schedules?: ClassSchedule[];
+  students?: Student[];
 }
 
 export interface ClassSchedule {
@@ -75,20 +97,69 @@ export interface StudentFace {
   is_primary: boolean;
   url?: string;
   created_at?: string;
+  updated_at?: string;
 }
 
 export interface Student {
   id: number;
+  user_id?: number | null;
   nim: string;
   name: string;
   email: string | null;
   program_study: string;
   is_active: boolean;
   faces?: StudentFace[];
+  created_at?: string;
+  updated_at?: string;
 }
 
-export type AttendanceStatus = 'present' | 'absent' | 'excused' | 'unknown';
-export type SessionStatus = 'open' | 'closed' | 'cancelled';
+export type AttendanceStatus =
+  | 'present'
+  | 'late'
+  | 'absent'
+  | 'excused'
+  | 'unknown'
+  | 'Hadir'
+  | 'Terlambat'
+  | 'Alpha'
+  | 'Izin';
+
+export type SessionStatus = 'scheduled' | 'active' | 'open' | 'closed' | 'cancelled';
+
+export function normalizeAttendanceStatus(
+  status: string,
+): 'Hadir' | 'Terlambat' | 'Alpha' | 'Izin' | 'Unknown' {
+  switch (status) {
+    case 'present':
+    case 'Hadir':
+      return 'Hadir';
+    case 'late':
+    case 'Terlambat':
+      return 'Terlambat';
+    case 'absent':
+    case 'Alpha':
+      return 'Alpha';
+    case 'excused':
+    case 'Izin':
+      return 'Izin';
+    default:
+      return 'Unknown';
+  }
+}
+
+export function isSessionOpenStatus(status?: string | null): boolean {
+  return status === 'open' || status === 'active';
+}
+
+export interface LivenessMetrics {
+  ear: number;
+  blink_detected: boolean;
+  yaw: number;
+  pitch: number;
+  laplacian_var?: number;
+  glare_ratio?: number;
+  is_live_frame: boolean;
+}
 
 export interface RecognitionResult {
   id: number;
@@ -106,14 +177,17 @@ export interface RecognitionResult {
 
 export interface RecognitionSession {
   id: number;
+  preview?: boolean;
   attendance_session_id: number;
-  image_object_key: string;
+  image_object_key?: string;
   status: 'queued' | 'processing' | 'completed' | 'failed' | string;
   model_version: string | null;
   processing_time_ms: number | null;
   error_message?: string | null;
   created_at?: string;
+  liveness?: LivenessMetrics | null;
   results?: RecognitionResult[];
+  attendance_records?: AttendanceDetail[];
 }
 
 export interface AttendanceDetail {
@@ -131,13 +205,18 @@ export interface AttendanceSession {
   id: number;
   class_schedule_id: number;
   date: string;
-  opened_by: number;
+  waktu_mulai?: string | null;
+  batas_terlambat_menit?: number;
+  waktu_selesai?: string | null;
+  opened_by: number | User | null;
   status: SessionStatus;
+  closed_at?: string | null;
   schedule?: ClassSchedule;
   opened_by_user?: User;
   openedBy?: User;
   details?: AttendanceDetail[];
   recognition_sessions?: RecognitionSession[];
+  created_at?: string;
 }
 
 export interface PaginatedResponse<T> {
@@ -159,6 +238,7 @@ export interface AttendanceReportStudent {
   nim: string | null;
   name: string | null;
   present: number;
+  late?: number;
   absent: number;
   excused: number;
   unknown: number;
@@ -169,6 +249,74 @@ export interface AttendanceReport {
   from: string | null;
   to: string | null;
   students: AttendanceReportStudent[];
+}
+
+export interface DashboardSummary {
+  total_students: number;
+  total_sessions: number;
+  average_attendance_rate: number;
+  status_breakdown: {
+    hadir: number;
+    terlambat: number;
+    alpha: number;
+    excused: number;
+  };
+  session_trend: Array<{
+    session_id: number;
+    date: string | null;
+    status: string;
+    course_name: string | null;
+    class_name: string | null;
+    hadir: number;
+    terlambat: number;
+    alpha: number;
+    excused: number;
+    total: number;
+    attendance_rate: number;
+  }>;
+  low_attendance_students: Array<{
+    student_id: number;
+    nim: string | null;
+    name: string | null;
+    program_study: string | null;
+    hadir: number;
+    terlambat: number;
+    alpha: number;
+    excused: number;
+    total_records: number;
+    attended: number;
+    attendance_rate: number;
+  }>;
+}
+
+export interface AiHealthStatus {
+  online: boolean;
+  model: string;
+  loadedIdentities: number;
+  totalEmbeddings: number;
+}
+
+export interface StudentPortalAttendanceItem {
+  id: number;
+  attendance_session_id: number;
+  status: AttendanceStatus;
+  confirmed_at: string | null;
+  session_date: string | null;
+  course_code: string | null;
+  course_name: string | null;
+  class_name: string | null;
+  day: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  room: string | null;
+}
+
+export interface StudentPortalResponse {
+  student: Student;
+  face_registered: boolean;
+  faces_count: number;
+  faces: StudentFace[];
+  attendances: StudentPortalAttendanceItem[];
 }
 
 export class ApiError extends Error {
@@ -184,31 +332,47 @@ export class ApiError extends Error {
 }
 
 let currentBaseUrl = DEFAULT_BASE_URL;
+let currentAiServiceUrl = deriveDefaultAiUrl(DEFAULT_BASE_URL);
 let currentApiKey = '';
 let onUnauthorizedHandler: (() => void) | null = null;
 
-export function getApiConfig(): { baseUrl: string; apiKey: string } {
-  return { baseUrl: currentBaseUrl, apiKey: currentApiKey };
+export function getApiConfig(): { baseUrl: string; aiServiceUrl: string; apiKey: string } {
+  return { baseUrl: currentBaseUrl, aiServiceUrl: currentAiServiceUrl, apiKey: currentApiKey };
 }
 
 export function setOnUnauthorized(handler: (() => void) | null): void {
   onUnauthorizedHandler = handler;
 }
 
-export async function loadStoredAuthConfig(): Promise<{ baseUrl: string; apiKey: string }> {
-  const [storedUrl, storedKey] = await Promise.all([
+export async function loadStoredAuthConfig(): Promise<{
+  baseUrl: string;
+  aiServiceUrl: string;
+  apiKey: string;
+}> {
+  const [storedUrl, storedAiUrl, storedKey] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEYS.baseUrl),
+    AsyncStorage.getItem(STORAGE_KEYS.aiServiceUrl),
     AsyncStorage.getItem(STORAGE_KEYS.apiKey),
   ]);
   currentBaseUrl = storedUrl ? normalizeBaseUrl(storedUrl) : DEFAULT_BASE_URL;
+  currentAiServiceUrl = storedAiUrl?.trim()
+    ? storedAiUrl.trim().replace(/\/+$/, '')
+    : deriveDefaultAiUrl(currentBaseUrl);
   currentApiKey = storedKey?.trim() ?? '';
-  return { baseUrl: currentBaseUrl, apiKey: currentApiKey };
+  return { baseUrl: currentBaseUrl, aiServiceUrl: currentAiServiceUrl, apiKey: currentApiKey };
 }
 
 export async function saveBaseUrl(url: string): Promise<string> {
   const normalized = normalizeBaseUrl(url);
   currentBaseUrl = normalized;
   await AsyncStorage.setItem(STORAGE_KEYS.baseUrl, normalized);
+  return normalized;
+}
+
+export async function saveAiServiceUrl(url: string): Promise<string> {
+  const normalized = url.trim().replace(/\/+$/, '') || deriveDefaultAiUrl(currentBaseUrl);
+  currentAiServiceUrl = normalized;
+  await AsyncStorage.setItem(STORAGE_KEYS.aiServiceUrl, normalized);
   return normalized;
 }
 
@@ -427,13 +591,52 @@ export async function appendPhotoToFormData(
   } as unknown as Blob);
 }
 
+// --- AI Engine Health ---
+export async function getAiHealth(overrideUrl?: string): Promise<AiHealthStatus> {
+  const target = (overrideUrl ?? currentAiServiceUrl).trim().replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch(`${target}/health`, { method: 'GET', signal: controller.signal });
+    if (!res.ok) {
+      return {
+        online: false,
+        model: 'YOLO11 + ArcFace',
+        loadedIdentities: 0,
+        totalEmbeddings: 0,
+      };
+    }
+    const data = (await res.json()) as {
+      status?: string;
+      model?: string;
+      loaded_identities?: number;
+      total_embeddings?: number;
+    };
+    return {
+      online: data.status === 'online' || data.status === 'ok',
+      model: data.model || 'YOLO11 + ArcFace',
+      loadedIdentities: Number(data.loaded_identities ?? 0),
+      totalEmbeddings: Number(data.total_embeddings ?? 0),
+    };
+  } catch {
+    return {
+      online: false,
+      model: 'YOLO11 + ArcFace',
+      loadedIdentities: 0,
+      totalEmbeddings: 0,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // --- Auth ---
-export async function login(email: string, password: string): Promise<{ token: string; user: User }> {
+export async function login(identifier: string, password: string): Promise<{ token: string; user: User }> {
   const res = USE_MOCK_API
-    ? await mockApi.login(email, password)
+    ? await mockApi.login(identifier, password)
     : await request<{ token: string; user: User }>('/auth/login', {
         method: 'POST',
-        body: { email, password },
+        body: { login: identifier, password },
         skipUnauthorizedCallback: true,
       });
   await saveApiKey(res.token);
@@ -457,9 +660,61 @@ export async function logout(): Promise<void> {
   }
 }
 
-// --- Academic & Schedules ---
+// --- Student Self-Service Portal ---
+export function getStudentMyAttendance(): Promise<StudentPortalResponse> {
+  return request<StudentPortalResponse>('/student/me/attendance');
+}
+
+export async function uploadMyFace(asset: ImagePickerAsset, isPrimary = true): Promise<StudentFace> {
+  const formData = new FormData();
+  await appendPhotoToFormData(formData, 'photo', asset);
+  formData.append('is_primary', isPrimary ? '1' : '0');
+
+  return request<StudentFace>('/student/me/faces', {
+    method: 'POST',
+    formData,
+  });
+}
+
+export function changeStudentPassword(payload: {
+  current_password: string;
+  new_password: string;
+  new_password_confirmation: string;
+}): Promise<{ message: string }> {
+  return request<{ message: string }>('/student/change-password', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+// --- Academic & Schedules CRUD ---
 export function getCourses(params?: { search?: string }): Promise<Course[]> {
   return request<Course[]>(`/courses${buildQuery(params)}`);
+}
+
+export function createCourse(payload: {
+  code: string;
+  name: string;
+  sks: number;
+  is_active?: boolean;
+}): Promise<Course> {
+  return request<Course>('/courses', { method: 'POST', body: payload });
+}
+
+export function updateCourse(
+  id: number,
+  payload: Partial<{
+    code: string;
+    name: string;
+    sks: number;
+    is_active: boolean;
+  }>,
+): Promise<Course> {
+  return request<Course>(`/courses/${id}`, { method: 'PUT', body: payload });
+}
+
+export function deleteCourse(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/courses/${id}`, { method: 'DELETE' });
 }
 
 export function getClasses(params?: { course_id?: number; academic_year?: string }): Promise<Kelas[]> {
@@ -467,23 +722,85 @@ export function getClasses(params?: { course_id?: number; academic_year?: string
   return request<Kelas[]>(`/classes${buildQuery(params)}`);
 }
 
+export function createClass(payload: {
+  course_id: number;
+  name: string;
+  semester: number;
+  academic_year: string;
+  is_active?: boolean;
+}): Promise<Kelas> {
+  return request<Kelas>('/classes', { method: 'POST', body: payload });
+}
+
+export function updateClass(
+  id: number,
+  payload: Partial<{
+    course_id: number;
+    name: string;
+    semester: number;
+    academic_year: string;
+    is_active: boolean;
+  }>,
+): Promise<Kelas> {
+  return request<Kelas>(`/classes/${id}`, { method: 'PUT', body: payload });
+}
+
+export function deleteClass(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/classes/${id}`, { method: 'DELETE' });
+}
+
 export function getSchedules(params?: { class_id?: number; day?: string }): Promise<ClassSchedule[]> {
   if (USE_MOCK_API) return mockApi.getSchedules(params);
   return request<ClassSchedule[]>(`/class-schedules${buildQuery(params)}`);
+}
+
+export function createSchedule(payload: {
+  class_id: number;
+  day: string;
+  start_time: string;
+  end_time: string;
+  room?: string | null;
+}): Promise<ClassSchedule> {
+  return request<ClassSchedule>('/class-schedules', { method: 'POST', body: payload });
+}
+
+export function updateSchedule(
+  id: number,
+  payload: Partial<{
+    class_id: number;
+    day: string;
+    start_time: string;
+    end_time: string;
+    room: string | null;
+  }>,
+): Promise<ClassSchedule> {
+  return request<ClassSchedule>(`/class-schedules/${id}`, { method: 'PUT', body: payload });
+}
+
+export function deleteSchedule(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/class-schedules/${id}`, { method: 'DELETE' });
 }
 
 // --- Attendance Sessions ---
 export function getAttendanceSessions(params?: {
   class_schedule_id?: number;
   date?: string;
-  status?: SessionStatus;
+  status?: SessionStatus | string;
   page?: number;
 }): Promise<PaginatedResponse<AttendanceSession>> {
-  if (USE_MOCK_API) return mockApi.getAttendanceSessions(params);
+  if (USE_MOCK_API) return mockApi.getAttendanceSessions(params as { class_schedule_id?: number; date?: string; status?: SessionStatus });
   return request<PaginatedResponse<AttendanceSession>>(`/attendance-sessions${buildQuery(params)}`);
 }
 
-export function createAttendanceSession(classScheduleId: number, date: string): Promise<AttendanceSession> {
+export function createAttendanceSession(
+  classScheduleId: number,
+  date: string,
+  options: {
+    batas_terlambat_menit?: number;
+    waktu_mulai?: string;
+    waktu_selesai?: string;
+  } = {},
+): Promise<AttendanceSession> {
   if (USE_MOCK_API) {
     return mockApi.createAttendanceSession(
       classScheduleId,
@@ -493,7 +810,11 @@ export function createAttendanceSession(classScheduleId: number, date: string): 
   }
   return request<AttendanceSession>('/attendance-sessions', {
     method: 'POST',
-    body: { class_schedule_id: classScheduleId, date },
+    body: {
+      class_schedule_id: classScheduleId,
+      date,
+      ...options,
+    },
   });
 }
 
@@ -510,15 +831,46 @@ export function updateAttendanceSessionStatus(id: number, status: SessionStatus)
   });
 }
 
-// --- Face Recognition (with async-ready polling) ---
+export function closeAttendanceSession(id: number): Promise<{
+  message: string;
+  session: AttendanceSession;
+  summary: { hadir: number; terlambat: number; alpha: number; excused: number };
+}> {
+  return request(`/attendance-sessions/${id}/close`, {
+    method: 'POST',
+  });
+}
+
+// --- Face Recognition ---
 export async function uploadRecognitionPhoto(
   attendanceSessionId: number,
   asset: ImagePickerAsset,
+  options: {
+    record?: boolean;
+    auto_record?: boolean;
+    student_id?: number;
+    liveness_verified?: boolean;
+  } = {},
 ): Promise<RecognitionSession> {
   if (USE_MOCK_API) return mockApi.uploadRecognitionPhoto(attendanceSessionId, asset);
   const formData = new FormData();
   formData.append('attendance_session_id', String(attendanceSessionId));
   await appendPhotoToFormData(formData, 'photo', asset);
+
+  const shouldRecord = options.record ?? true;
+  formData.append('record', shouldRecord ? '1' : '0');
+
+  if (options.auto_record !== undefined) {
+    formData.append('auto_record', options.auto_record ? '1' : '0');
+  }
+  if (options.student_id !== undefined) {
+    formData.append('student_id', String(options.student_id));
+  }
+  if (shouldRecord) {
+    formData.append('liveness_verified', (options.liveness_verified ?? true) ? '1' : '0');
+  } else if (options.liveness_verified !== undefined) {
+    formData.append('liveness_verified', options.liveness_verified ? '1' : '0');
+  }
 
   return request<RecognitionSession>('/recognitions', {
     method: 'POST',
@@ -579,11 +931,21 @@ export function confirmRecognition(
 // --- Students & Face Registration ---
 export function getStudents(params?: {
   search?: string;
-  is_active?: boolean;
+  is_active?: boolean | string;
   per_page?: number;
   page?: number;
 }): Promise<PaginatedResponse<Student>> {
-  if (USE_MOCK_API) return mockApi.getStudents(params);
+  if (USE_MOCK_API) {
+    const activeBool =
+      params?.is_active === 'true'
+        ? true
+        : params?.is_active === 'false'
+          ? false
+          : typeof params?.is_active === 'boolean'
+            ? params.is_active
+            : undefined;
+    return mockApi.getStudents({ search: params?.search, is_active: activeBool });
+  }
   return request<PaginatedResponse<Student>>(`/students${buildQuery(params)}`);
 }
 
@@ -617,6 +979,10 @@ export function updateStudent(
   return request<Student>(`/students/${id}`, { method: 'PATCH', body: data });
 }
 
+export function deleteStudent(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/students/${id}`, { method: 'DELETE' });
+}
+
 export function getStudentFaces(studentId: number): Promise<StudentFace[]> {
   if (USE_MOCK_API) return mockApi.getStudentFaces(studentId);
   return request<StudentFace[]>(`/students/${studentId}/faces`);
@@ -648,7 +1014,7 @@ export function deleteStudentFace(faceId: number): Promise<{ message: string }> 
   return request<{ message: string }>(`/student-faces/${faceId}`, { method: 'DELETE' });
 }
 
-// --- Reports ---
+// --- Reports & Analytics ---
 export function getAttendanceReport(params: {
   class_schedule_id?: number;
   class_id?: number;
@@ -657,4 +1023,47 @@ export function getAttendanceReport(params: {
 }): Promise<AttendanceReport> {
   if (USE_MOCK_API) return mockApi.getAttendanceReport(params);
   return request<AttendanceReport>(`/reports/attendance${buildQuery(params)}`);
+}
+
+export function getDashboardSummary(params?: {
+  course_id?: number;
+  class_id?: number;
+  class_schedule_id?: number;
+  from?: string;
+  to?: string;
+}): Promise<DashboardSummary> {
+  return request<DashboardSummary>(`/reports/summary${buildQuery(params)}`);
+}
+
+export async function exportAttendanceCsv(params: {
+  course_id?: number;
+  class_id?: number;
+  class_schedule_id?: number;
+  attendance_session_id?: number;
+  from?: string;
+  to?: string;
+} = {}): Promise<string> {
+  const headers: Record<string, string> = {
+    Accept: 'text/csv',
+  };
+  if (currentApiKey) {
+    headers.Authorization = `Bearer ${currentApiKey}`;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${currentBaseUrl}/reports/export${buildQuery(params)}`, {
+      method: 'GET',
+      headers,
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Network error';
+    throw new ApiError(`Gagal mengekspor laporan (${detail})`, 0);
+  }
+
+  if (!res.ok) {
+    throw new ApiError(`Gagal mengekspor laporan (HTTP ${res.status})`, res.status);
+  }
+
+  return res.text();
 }

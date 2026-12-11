@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
 import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
+  AI_URL_PRESETS,
   BASE_URL_PRESETS,
+  deriveDefaultAiUrl,
+  getAiHealth,
   getApiConfig,
   getUser,
   logout,
+  saveAiServiceUrl,
   saveApiKey,
   saveBaseUrl,
+  type AiHealthStatus,
   type User,
 } from '../api/client';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
@@ -22,15 +27,19 @@ export function SettingsScreen({
   user,
   onUserUpdated,
   onLoggedOut,
+  onBack,
 }: {
   user: User;
   onUserUpdated: (user: User) => void;
   onLoggedOut: () => void;
+  onBack?: () => void;
 }) {
   const initial = getApiConfig();
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
+  const [aiServiceUrl, setAiServiceUrl] = useState(initial.aiServiceUrl);
   const [apiKeyInput, setApiKeyInput] = useState(initial.apiKey);
   const [showFullToken, setShowFullToken] = useState(false);
+  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,11 +55,39 @@ export function SettingsScreen({
     setNotice(null);
     try {
       const savedUrl = await saveBaseUrl(baseUrl);
+      const savedAi = await saveAiServiceUrl(aiServiceUrl || deriveDefaultAiUrl(savedUrl));
       await saveApiKey(apiKeyInput);
       setBaseUrl(savedUrl);
-      const freshUser = await getUser();
+      setAiServiceUrl(savedAi);
+      const [freshUser, health] = await Promise.all([getUser(), getAiHealth(savedAi)]);
+      setAiHealth(health);
       onUserUpdated(freshUser);
-      setNotice(`Koneksi OK (${freshUser.name} · ${freshUser.role}).`);
+      setNotice(
+        `Backend OK (${freshUser.name} · ${freshUser.role}). AI Service: ${
+          health.online ? `Online (${health.loadedIdentities} identitas)` : 'Standby'
+        }.`,
+      );
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleTestAiOnly() {
+    setBusy('ai');
+    setError(null);
+    setNotice(null);
+    try {
+      const savedAi = await saveAiServiceUrl(aiServiceUrl);
+      setAiServiceUrl(savedAi);
+      const health = await getAiHealth(savedAi);
+      setAiHealth(health);
+      setNotice(
+        health.online
+          ? `AI Service aktif (${health.model}) — ${health.loadedIdentities} identitas, ${health.totalEmbeddings} vektor.`
+          : `AI Service di ${savedAi} tidak merespons (Standby).`,
+      );
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -84,6 +121,12 @@ export function SettingsScreen({
 
   return (
     <ScrollView contentContainerStyle={styles.scroll}>
+      {onBack ? (
+        <Pressable onPress={onBack} style={styles.backBtn}>
+          <Text style={styles.backBtnText}>← Kembali</Text>
+        </Pressable>
+      ) : null}
+
       <Banner message={error} tone="error" onDismiss={() => setError(null)} />
       <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
 
@@ -91,21 +134,24 @@ export function SettingsScreen({
       <Card>
         <View style={styles.rowBetween}>
           <Text style={styles.userName}>{user.name}</Text>
-          <StatusBadge status="primary" label={user.role.toUpperCase()} />
+          <StatusBadge status={user.role} label={user.role.toUpperCase()} />
         </View>
         <Text style={styles.userEmail}>{user.email}</Text>
       </Card>
 
       <SectionTitle
-        title="Konfigurasi Backend & API Key"
-        subtitle="Semua request menyertakan header Authorization: Bearer <token>"
+        title="Konfigurasi Backend, AI Service & API Key"
+        subtitle="Atur alamat Laravel API dan AI Engine (YOLO11 + ArcFace)"
       />
       <Card>
         <Text style={styles.label}>Base URL Laravel API</Text>
         <TextInput
           value={baseUrl}
-          onChangeText={setBaseUrl}
-          placeholder="http://127.0.0.1:8000/api"
+          onChangeText={(val) => {
+            setBaseUrl(val);
+            setAiServiceUrl(deriveDefaultAiUrl(val));
+          }}
+          placeholder="http://localhost:8000/api"
           autoCapitalize="none"
           autoCorrect={false}
           style={styles.input}
@@ -117,7 +163,10 @@ export function SettingsScreen({
             return (
               <Pressable
                 key={preset.url}
-                onPress={() => setBaseUrl(preset.url)}
+                onPress={() => {
+                  setBaseUrl(preset.url);
+                  setAiServiceUrl(deriveDefaultAiUrl(preset.url));
+                }}
                 style={[styles.chip, active && styles.chipActive]}
               >
                 <Text style={[styles.chipText, active && styles.chipTextActive]}>
@@ -127,6 +176,54 @@ export function SettingsScreen({
             );
           })}
         </View>
+
+        <Text style={styles.label}>AI Service URL (Port 8001)</Text>
+        <TextInput
+          value={aiServiceUrl}
+          onChangeText={setAiServiceUrl}
+          placeholder="http://localhost:8001"
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={styles.input}
+        />
+
+        <View style={styles.presetRow}>
+          {AI_URL_PRESETS.map((preset) => {
+            const active = aiServiceUrl.trim().replace(/\/+$/, '') === preset.url;
+            return (
+              <Pressable
+                key={preset.url}
+                onPress={() => setAiServiceUrl(preset.url)}
+                style={[styles.chip, active && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                  {preset.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {aiHealth ? (
+          <View style={styles.aiStatusBox}>
+            <StatusBadge
+              status={aiHealth.online ? 'active' : 'queued'}
+              label={aiHealth.online ? 'AI ONLINE' : 'AI STANDBY'}
+            />
+            <Text style={styles.aiStatusText}>
+              {aiHealth.model} • {aiHealth.loadedIdentities} identitas • {aiHealth.totalEmbeddings}{' '}
+              embedding
+            </Text>
+          </View>
+        ) : null}
+
+        <ActionButton
+          title="Uji AI Health (:8001)"
+          variant="outline"
+          loading={busy === 'ai'}
+          onPress={handleTestAiOnly}
+          style={styles.aiTestBtn}
+        />
 
         <View style={styles.tokenHeader}>
           <Text style={styles.label}>Active API Key (Sanctum Bearer Token)</Text>
@@ -154,13 +251,13 @@ export function SettingsScreen({
 
         <View style={styles.btnRow}>
           <ActionButton
-            title="Salin / Bagikan Token"
+            title="Salin Token"
             variant="outline"
             onPress={handleCopyOrShareToken}
             style={styles.flex1}
           />
           <ActionButton
-            title="Simpan & Uji GET /user"
+            title="Simpan & Uji Koneksi"
             loading={busy === 'test'}
             onPress={handleSaveAndTest}
             style={styles.flex1}
@@ -179,83 +276,59 @@ export function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    padding: 16,
-    paddingBottom: 28,
-  },
+  scroll: { padding: 16, paddingBottom: 28 },
+  backBtn: { marginBottom: 10, paddingVertical: 6 },
+  backBtnText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
   rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,
   },
-  userName: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: COLORS.text,
-  },
-  userEmail: {
-    fontSize: 13,
-    color: COLORS.muted,
-    marginTop: 4,
-  },
-  label: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.text,
-    marginTop: 8,
-    marginBottom: 6,
-  },
+  userName: { fontSize: 17, fontWeight: '700', color: COLORS.text },
+  userEmail: { fontSize: 13, color: COLORS.muted, marginTop: 4 },
+  label: { fontSize: 12, fontWeight: '700', color: COLORS.text, marginTop: 10, marginBottom: 6 },
   input: {
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 13,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: COLORS.bg,
     color: COLORS.text,
     marginBottom: 8,
   },
-  presetRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 6,
-  },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
   chip: {
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: COLORS.bg,
   },
-  chipActive: {
-    borderColor: COLORS.primary,
-    backgroundColor: COLORS.primarySoft,
-  },
-  chipText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.muted,
-  },
-  chipTextActive: {
-    color: COLORS.primaryDark,
-  },
-  tokenHeader: {
+  chipActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  chipText: { fontSize: 11, fontWeight: '600', color: COLORS.muted },
+  chipTextActive: { color: COLORS.primaryDark },
+  aiStatusBox: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginTop: 6,
   },
-  linkText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.primary,
-  },
+  aiStatusText: { flex: 1, fontSize: 12, color: COLORS.muted, fontWeight: '600' },
+  aiTestBtn: { marginTop: 8, marginBottom: 6 },
+  tokenHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  linkText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
   tokenPreviewBox: {
     backgroundColor: '#0F172A',
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 10,
     marginBottom: 6,
   },
@@ -264,12 +337,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
-  btnRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 8,
-  },
-  flex1: {
-    flex: 1,
-  },
+  btnRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  flex1: { flex: 1 },
 });

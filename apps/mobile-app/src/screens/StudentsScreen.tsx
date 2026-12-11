@@ -15,33 +15,48 @@ import {
 import type { ImagePickerAsset } from 'expo-image-picker';
 import {
   createStudent,
+  deleteStudent,
   deleteStudentFace,
   getStudentFaces,
   getStudents,
   refreshStudentFaceUrl,
   updateStudent,
   uploadStudentFace,
+  type PaginatedResponse,
   type Student,
   type StudentFace,
 } from '../api/client';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
-import { formatError, pickImageAsset } from '../utils/media';
+import { confirmAction, formatError, pickImageAsset } from '../utils/media';
 
-export function StudentsScreen() {
-  const [students, setStudents] = useState<Student[]>([]);
+export function StudentsScreen({
+  initialSegment = 'list',
+}: {
+  initialSegment?: 'list' | 'register';
+}) {
+  const [segment, setSegment] = useState<'list' | 'register'>(initialSegment);
+
+  useEffect(() => {
+    setSegment(initialSegment);
+  }, [initialSegment]);
+
+  // --- Segment 1: Daftar Mahasiswa ---
+  const [studentsPage, setStudentsPage] = useState<PaginatedResponse<Student> | null>(null);
   const [search, setSearch] = useState('');
+  const [activeFilter, setActiveFilter] = useState<'all' | 'true' | 'false'>('all');
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [faces, setFaces] = useState<StudentFace[]>([]);
   const [loadingFaces, setLoadingFaces] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [confirmDeleteFaceId, setConfirmDeleteFaceId] = useState<number | null>(null);
 
-  // Face upload state
-  const [faceAsset, setFaceAsset] = useState<ImagePickerAsset | null>(null);
-  const [isPrimary, setIsPrimary] = useState(true);
-  const [hasConsent, setHasConsent] = useState(false);
+  // Detail face upload state
+  const [detailFaceAsset, setDetailFaceAsset] = useState<ImagePickerAsset | null>(null);
+  const [detailIsPrimary, setDetailIsPrimary] = useState(true);
+  const [detailHasConsent, setDetailHasConsent] = useState(false);
 
   // Create / Edit student modal state
   const [formOpen, setFormOpen] = useState(false);
@@ -52,35 +67,101 @@ export function StudentsScreen() {
   const [programStudy, setProgramStudy] = useState('Informatika');
   const [isActive, setIsActive] = useState(true);
 
+  // --- Segment 2: Registrasi Wajah Cepat (RegisterFacePage parity) ---
+  const [regMode, setRegMode] = useState<'existing' | 'new'>('existing');
+  const [regSearch, setRegSearch] = useState('');
+  const [regStudents, setRegStudents] = useState<Student[]>([]);
+  const [regSelectedStudentId, setRegSelectedStudentId] = useState<number | null>(null);
+  const [regLoadingStudents, setRegLoadingStudents] = useState(false);
+  const [regNim, setRegNim] = useState('');
+  const [regName, setRegName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regProgramStudy, setRegProgramStudy] = useState('Informatika');
+  const [regAsset, setRegAsset] = useState<ImagePickerAsset | null>(null);
+  const [regIsPrimary, setRegIsPrimary] = useState(true);
+  const [regFaces, setRegFaces] = useState<StudentFace[]>([]);
+  const [regLoadingFaces, setRegLoadingFaces] = useState(false);
+
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadStudents = useCallback(async (queryText: string) => {
+  const loadStudents = useCallback(async () => {
     try {
       setError(null);
-      const res = await getStudents({ search: queryText.trim() || undefined, per_page: 50 });
-      setStudents(res.data);
+      const res = await getStudents({
+        search: search.trim() || undefined,
+        is_active: activeFilter === 'all' ? undefined : activeFilter,
+        per_page: 10,
+        page,
+      });
+      setStudentsPage(res);
     } catch (err) {
       setError(formatError(err));
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [search, activeFilter, page]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      loadStudents(search);
-    }, 250);
+      loadStudents();
+    }, 200);
     return () => clearTimeout(timer);
-  }, [search, loadStudents]);
+  }, [loadStudents]);
+
+  const loadRegStudents = useCallback(async (q = '') => {
+    setRegLoadingStudents(true);
+    try {
+      const res = await getStudents({ search: q.trim() || undefined, per_page: 50 });
+      setRegStudents(res.data);
+      setRegSelectedStudentId((prev) => {
+        if (prev && res.data.some((s) => s.id === prev)) return prev;
+        return res.data[0]?.id ?? null;
+      });
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setRegLoadingStudents(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (segment === 'register') {
+      const timer = setTimeout(() => {
+        loadRegStudents(regSearch);
+      }, 200);
+      return () => clearTimeout(timer);
+    }
+    return undefined;
+  }, [segment, regSearch, loadRegStudents]);
+
+  const loadRegFaces = useCallback(async (studentId: number) => {
+    setRegLoadingFaces(true);
+    try {
+      const list = await getStudentFaces(studentId);
+      setRegFaces(list);
+    } catch {
+      setRegFaces([]);
+    } finally {
+      setRegLoadingFaces(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (segment === 'register' && regMode === 'existing' && regSelectedStudentId) {
+      loadRegFaces(regSelectedStudentId);
+    } else {
+      setRegFaces([]);
+    }
+  }, [segment, regMode, regSelectedStudentId, loadRegFaces]);
 
   async function openStudentDetail(student: Student) {
     setSelectedStudent(student);
-    setFaceAsset(null);
-    setHasConsent(false);
-    setConfirmDeleteId(null);
+    setDetailFaceAsset(null);
+    setDetailHasConsent(false);
+    setConfirmDeleteFaceId(null);
     setError(null);
     setNotice(null);
     setLoadingFaces(true);
@@ -118,7 +199,7 @@ export function StudentsScreen() {
 
   async function handleSaveStudent() {
     if (!nim.trim() || !name.trim() || !programStudy.trim()) {
-      setError('NIM, Nama, dan Program Studi wajib diisi.');
+      setError('NPM, Nama, dan Program Studi wajib diisi.');
       return;
     }
     setBusy('save-student');
@@ -139,15 +220,39 @@ export function StudentsScreen() {
         setNotice('Data mahasiswa berhasil diperbarui.');
       } else {
         await createStudent(payload);
-        setNotice('Mahasiswa baru berhasil ditambahkan.');
+        setNotice('Mahasiswa baru berhasil ditambahkan (akun NPM otomatis dibuat).');
       }
       setFormOpen(false);
-      loadStudents(search);
+      loadStudents();
     } catch (err) {
       setError(formatError(err));
     } finally {
       setBusy(null);
     }
+  }
+
+  function handleDeleteStudent(student: Student) {
+    confirmAction(
+      'Hapus Mahasiswa',
+      `Hapus mahasiswa "${student.name}" (${student.nim})? Data terkait akan dihapus permanen.`,
+      async () => {
+        setBusy('delete-student');
+        setError(null);
+        setNotice(null);
+        try {
+          await deleteStudent(student.id);
+          if (selectedStudent?.id === student.id) {
+            setSelectedStudent(null);
+          }
+          setNotice(`Mahasiswa ${student.name} berhasil dihapus.`);
+          loadStudents();
+        } catch (err) {
+          setError(formatError(err));
+        } finally {
+          setBusy(null);
+        }
+      },
+    );
   }
 
   async function handleToggleActive(student: Student) {
@@ -157,7 +262,7 @@ export function StudentsScreen() {
       const updated = await updateStudent(student.id, { is_active: !student.is_active });
       setSelectedStudent(updated);
       setNotice(`Status mahasiswa diubah menjadi ${updated.is_active ? 'AKTIF' : 'NONAKTIF'}.`);
-      loadStudents(search);
+      loadStudents();
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -165,7 +270,7 @@ export function StudentsScreen() {
     }
   }
 
-  async function handlePickFace(source: 'camera' | 'library') {
+  async function handlePickFace(target: 'detail' | 'register', source: 'camera' | 'library') {
     setError(null);
     const { asset, error: pickErr } = await pickImageAsset(source);
     if (pickErr) {
@@ -173,13 +278,14 @@ export function StudentsScreen() {
       return;
     }
     if (asset) {
-      setFaceAsset(asset);
+      if (target === 'detail') setDetailFaceAsset(asset);
+      else setRegAsset(asset);
     }
   }
 
-  async function handleUploadFace() {
-    if (!selectedStudent || !faceAsset) return;
-    if (!hasConsent) {
+  async function handleUploadDetailFace() {
+    if (!selectedStudent || !detailFaceAsset) return;
+    if (!detailHasConsent) {
       setError('Persetujuan biometrik eksplisit mahasiswa wajib dicentang sebelum mengunggah foto wajah.');
       return;
     }
@@ -187,12 +293,12 @@ export function StudentsScreen() {
     setError(null);
     setNotice(null);
     try {
-      await uploadStudentFace(selectedStudent.id, faceAsset, isPrimary);
+      await uploadStudentFace(selectedStudent.id, detailFaceAsset, detailIsPrimary);
       const updatedFaces = await getStudentFaces(selectedStudent.id);
       setFaces(updatedFaces);
-      setFaceAsset(null);
-      setHasConsent(false);
-      setNotice('Foto wajah berhasil diunggah ke penyimpanan MinIO.');
+      setDetailFaceAsset(null);
+      setDetailHasConsent(false);
+      setNotice('Foto wajah berhasil didaftarkan & disinkronkan ke AI Service!');
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -200,13 +306,63 @@ export function StudentsScreen() {
     }
   }
 
-  async function handleRefreshUrl(faceId: number) {
+  async function handleRegisterSubmit() {
+    if (!regAsset) {
+      setError('Ambil foto dari kamera atau pilih foto dari galeri terlebih dahulu.');
+      return;
+    }
+    setBusy('register-face');
+    setError(null);
+    setNotice(null);
+    try {
+      let targetStudentId = regSelectedStudentId;
+      if (regMode === 'new') {
+        if (!regNim.trim() || !regName.trim() || !regProgramStudy.trim()) {
+          setError('NPM, Nama Lengkap, dan Program Studi wajib diisi.');
+          setBusy(null);
+          return;
+        }
+        const created = await createStudent({
+          nim: regNim.trim(),
+          name: regName.trim(),
+          email: regEmail.trim() || null,
+          program_study: regProgramStudy.trim(),
+          is_active: true,
+        });
+        targetStudentId = created.id;
+        setRegStudents((prev) => [created, ...prev]);
+        setRegSelectedStudentId(created.id);
+        setRegMode('existing');
+        setRegNim('');
+        setRegName('');
+        setRegEmail('');
+      } else if (!targetStudentId) {
+        setError('Pilih mahasiswa terlebih dahulu.');
+        setBusy(null);
+        return;
+      }
+
+      await uploadStudentFace(targetStudentId, regAsset, regIsPrimary);
+      setNotice('Foto wajah berhasil didaftarkan & disinkronkan ke AI Service!');
+      setRegAsset(null);
+      await loadRegFaces(targetStudentId);
+      loadStudents();
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleRefreshUrl(faceId: number, target: 'detail' | 'register') {
     setBusy(`refresh-${faceId}`);
     setError(null);
     try {
       const { url } = await refreshStudentFaceUrl(faceId);
-      setFaces((prev) => prev.map((f) => (f.id === faceId ? { ...f, url } : f)));
-      setNotice('Signed URL foto berhasil diperbarui (berlaku 15 menit).');
+      const updater = (prev: StudentFace[]) => prev.map((f) => (f.id === faceId ? { ...f, url } : f));
+      if (target === 'detail') setFaces(updater);
+      else setRegFaces(updater);
+      setNotice('Signed URL foto berhasil diperbarui.');
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -214,13 +370,15 @@ export function StudentsScreen() {
     }
   }
 
-  async function handleDeleteFace(faceId: number) {
+  async function handleDeleteFace(faceId: number, target: 'detail' | 'register') {
     setBusy(`delete-${faceId}`);
     setError(null);
     try {
       await deleteStudentFace(faceId);
-      setFaces((prev) => prev.filter((f) => f.id !== faceId));
-      setConfirmDeleteId(null);
+      const updater = (prev: StudentFace[]) => prev.filter((f) => f.id !== faceId);
+      if (target === 'detail') setFaces(updater);
+      else setRegFaces(updater);
+      setConfirmDeleteFaceId(null);
       setNotice('Foto wajah berhasil dihapus.');
     } catch (err) {
       setError(formatError(err));
@@ -229,14 +387,13 @@ export function StudentsScreen() {
     }
   }
 
-  // --- Student Form Modal ---
   const studentModal = (
     <Modal visible={formOpen} animationType="slide" transparent onRequestClose={() => setFormOpen(false)}>
       <View style={styles.modalBackdrop}>
         <View style={styles.modalSheet}>
           <View style={styles.rowBetween}>
             <Text style={styles.modalTitle}>
-              {editingId !== null ? 'Ubah Data Mahasiswa' : 'Tambah Mahasiswa Baru'}
+              {editingId !== null ? 'Edit Mahasiswa' : 'Tambah Mahasiswa Baru'}
             </Text>
             <Pressable onPress={() => setFormOpen(false)} hitSlop={8}>
               <Text style={styles.closeText}>Tutup</Text>
@@ -245,7 +402,7 @@ export function StudentsScreen() {
 
           <Banner message={error} tone="error" onDismiss={() => setError(null)} />
 
-          <Text style={styles.fieldLabel}>NIM *</Text>
+          <Text style={styles.fieldLabel}>NPM *</Text>
           <TextInput
             value={nim}
             onChangeText={setNim}
@@ -291,8 +448,8 @@ export function StudentsScreen() {
     </Modal>
   );
 
-  // --- Student Detail & Face Enrollment View ---
-  if (selectedStudent) {
+  // --- Detail View ---
+  if (segment === 'list' && selectedStudent) {
     return (
       <ScrollView contentContainerStyle={styles.scroll}>
         <Pressable onPress={() => setSelectedStudent(null)} style={styles.backBtn}>
@@ -304,7 +461,7 @@ export function StudentsScreen() {
 
         <Card>
           <View style={styles.rowBetween}>
-            <Text style={styles.nimText}>NIM {selectedStudent.nim}</Text>
+            <Text style={styles.nimText}>NPM {selectedStudent.nim}</Text>
             <StatusBadge status={selectedStudent.is_active ? 'active' : 'inactive'} />
           </View>
           <Text style={styles.studentTitle}>{selectedStudent.name}</Text>
@@ -313,16 +470,23 @@ export function StudentsScreen() {
 
           <View style={styles.actionRow}>
             <ActionButton
-              title="Ubah Data"
+              title="Edit"
               variant="outline"
               onPress={() => openEditModal(selectedStudent)}
               style={styles.flex1}
             />
             <ActionButton
               title={selectedStudent.is_active ? 'Nonaktifkan' : 'Aktifkan'}
-              variant={selectedStudent.is_active ? 'secondary' : 'primary'}
+              variant="secondary"
               loading={busy === 'toggle-active'}
               onPress={() => handleToggleActive(selectedStudent)}
+              style={styles.flex1}
+            />
+            <ActionButton
+              title="Hapus"
+              variant="danger"
+              loading={busy === 'delete-student'}
+              onPress={() => handleDeleteStudent(selectedStudent)}
               style={styles.flex1}
             />
           </View>
@@ -337,46 +501,46 @@ export function StudentsScreen() {
             <ActionButton
               title="Ambil Kamera"
               variant="outline"
-              onPress={() => handlePickFace('camera')}
+              onPress={() => handlePickFace('detail', 'camera')}
               style={styles.flex1}
             />
             <ActionButton
               title="Pilih Galeri"
               variant="outline"
-              onPress={() => handlePickFace('library')}
+              onPress={() => handlePickFace('detail', 'library')}
               style={styles.flex1}
             />
           </View>
 
-          {faceAsset ? (
-            <Image source={{ uri: faceAsset.uri }} style={styles.facePreview} resizeMode="cover" />
+          {detailFaceAsset ? (
+            <Image source={{ uri: detailFaceAsset.uri }} style={styles.facePreview} resizeMode="cover" />
           ) : null}
 
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Jadikan Foto Utama (is_primary)</Text>
-            <Switch value={isPrimary} onValueChange={setIsPrimary} />
+            <Switch value={detailIsPrimary} onValueChange={setDetailIsPrimary} />
           </View>
 
-          <Pressable onPress={() => setHasConsent((v) => !v)} style={styles.consentRow}>
-            <View style={[styles.checkbox, hasConsent && styles.checkboxChecked]}>
-              {hasConsent ? <Text style={styles.checkMark}>✓</Text> : null}
+          <Pressable onPress={() => setDetailHasConsent((v) => !v)} style={styles.consentRow}>
+            <View style={[styles.checkbox, detailHasConsent && styles.checkboxChecked]}>
+              {detailHasConsent ? <Text style={styles.checkMark}>✓</Text> : null}
             </View>
             <Text style={styles.consentText}>
-              Mahasiswa telah memberikan persetujuan eksplisit dan terinformasi atas pengambilan serta penyimpanan data biometrik wajahnya untuk keperluan presensi.
+              Mahasiswa telah memberikan persetujuan eksplisit atas pengambilan dan penyimpanan data biometrik wajahnya.
             </Text>
           </Pressable>
 
           <ActionButton
-            title="Unggah Foto Wajah"
-            disabled={!faceAsset || !hasConsent}
+            title="Unggah & Sinkronkan Wajah"
+            disabled={!detailFaceAsset || !detailHasConsent}
             loading={busy === 'upload-face'}
-            onPress={handleUploadFace}
+            onPress={handleUploadDetailFace}
             style={styles.saveBtn}
           />
         </Card>
 
         <SectionTitle
-          title={`Foto Wajah Terdaftar (${faces.length})`}
+          title={`Galeri Foto Wajah (${faces.length})`}
           subtitle="Signed URL MinIO berlaku 15 menit"
         />
         {loadingFaces ? (
@@ -398,7 +562,7 @@ export function StudentsScreen() {
 
               <View style={[styles.rowBetween, { marginTop: 10 }]}>
                 <View style={styles.badgeGroup}>
-                  {face.is_primary ? <StatusBadge status="primary" label="UTAMA" /> : null}
+                  {face.is_primary ? <StatusBadge status="primary" label="PRIMARY" /> : null}
                   <Text style={styles.metaText}>
                     Embedding: {face.embedding ? 'Tersedia' : 'Belum diproses AI'}
                   </Text>
@@ -410,22 +574,22 @@ export function StudentsScreen() {
                   title="Perbarui URL"
                   variant="outline"
                   loading={busy === `refresh-${face.id}`}
-                  onPress={() => handleRefreshUrl(face.id)}
+                  onPress={() => handleRefreshUrl(face.id, 'detail')}
                   style={styles.flex1}
                 />
-                {confirmDeleteId === face.id ? (
+                {confirmDeleteFaceId === face.id ? (
                   <>
                     <ActionButton
                       title="Yakin Hapus"
                       variant="danger"
                       loading={busy === `delete-${face.id}`}
-                      onPress={() => handleDeleteFace(face.id)}
+                      onPress={() => handleDeleteFace(face.id, 'detail')}
                       style={styles.flex1}
                     />
                     <ActionButton
                       title="Batal"
                       variant="outline"
-                      onPress={() => setConfirmDeleteId(null)}
+                      onPress={() => setConfirmDeleteFaceId(null)}
                       style={styles.flex1}
                     />
                   </>
@@ -433,7 +597,7 @@ export function StudentsScreen() {
                   <ActionButton
                     title="Hapus"
                     variant="danger"
-                    onPress={() => setConfirmDeleteId(face.id)}
+                    onPress={() => setConfirmDeleteFaceId(face.id)}
                     style={styles.flex1}
                   />
                 )}
@@ -447,7 +611,8 @@ export function StudentsScreen() {
     );
   }
 
-  // --- Student Directory View ---
+  const students = studentsPage?.data ?? [];
+
   return (
     <ScrollView
       contentContainerStyle={styles.scroll}
@@ -456,49 +621,316 @@ export function StudentsScreen() {
           refreshing={refreshing}
           onRefresh={() => {
             setRefreshing(true);
-            loadStudents(search);
+            if (segment === 'list') loadStudents();
+            else loadRegStudents(regSearch);
           }}
         />
       }
     >
+      {/* Top Segment Toggle */}
+      <View style={styles.segmentRow}>
+        <Pressable
+          onPress={() => setSegment('list')}
+          style={[styles.segmentBtn, segment === 'list' && styles.segmentBtnActive]}
+        >
+          <Text style={[styles.segmentText, segment === 'list' && styles.segmentTextActive]}>
+            Daftar Mahasiswa
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setSegment('register')}
+          style={[styles.segmentBtn, segment === 'register' && styles.segmentBtnActive]}
+        >
+          <Text style={[styles.segmentText, segment === 'register' && styles.segmentTextActive]}>
+            Registrasi Wajah
+          </Text>
+        </Pressable>
+      </View>
+
       <Banner message={error} tone="error" onDismiss={() => setError(null)} />
       <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
 
-      <View style={styles.topControls}>
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Cari nama atau NIM..."
-          style={[styles.input, styles.searchInput]}
-          autoCapitalize="none"
-        />
-        <ActionButton title="+ Tambah" onPress={openCreateModal} style={styles.addBtn} />
-      </View>
+      {segment === 'list' ? (
+        <>
+          <View style={styles.topControls}>
+            <TextInput
+              value={search}
+              onChangeText={(txt) => {
+                setSearch(txt);
+                setPage(1);
+              }}
+              placeholder="Cari nama atau NPM..."
+              style={[styles.input, styles.searchInput]}
+              autoCapitalize="none"
+            />
+            <ActionButton title="+ Tambah" onPress={openCreateModal} style={styles.addBtn} />
+          </View>
 
-      <SectionTitle
-        title="Daftar Mahasiswa"
-        subtitle="Ketuk mahasiswa untuk mengelola data & registrasi foto wajah"
-      />
+          <View style={styles.filterChipRow}>
+            {(
+              [
+                { value: 'all', label: 'Semua Status' },
+                { value: 'true', label: 'Aktif' },
+                { value: 'false', label: 'Nonaktif' },
+              ] as const
+            ).map((opt) => {
+              const active = activeFilter === opt.value;
+              return (
+                <Pressable
+                  key={opt.value}
+                  onPress={() => {
+                    setActiveFilter(opt.value);
+                    setPage(1);
+                  }}
+                  style={[styles.chip, active && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, active && styles.chipTextActive]}>{opt.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
 
-      {loading ? (
-        <ActivityIndicator size="large" color={COLORS.primary} style={styles.loader} />
-      ) : students.length === 0 ? (
-        <Card>
-          <Text style={styles.mutedInfo}>Tidak ada mahasiswa ditemukan.</Text>
-        </Card>
+          <SectionTitle
+            title="Mahasiswa & Wajah"
+            subtitle="Ketuk mahasiswa untuk mengelola data & galeri foto wajah"
+          />
+
+          {loading ? (
+            <ActivityIndicator size="large" color={COLORS.primary} style={styles.loader} />
+          ) : students.length === 0 ? (
+            <Card>
+              <Text style={styles.mutedInfo}>Tidak ada mahasiswa ditemukan.</Text>
+            </Card>
+          ) : (
+            students.map((s) => (
+              <Pressable key={s.id} onPress={() => openStudentDetail(s)}>
+                <Card>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.nimText}>NPM {s.nim}</Text>
+                    <StatusBadge status={s.is_active ? 'active' : 'inactive'} />
+                  </View>
+                  <Text style={styles.studentTitle}>{s.name}</Text>
+                  <Text style={styles.metaText}>{s.program_study}</Text>
+                  {s.email ? <Text style={styles.metaText}>{s.email}</Text> : null}
+                </Card>
+              </Pressable>
+            ))
+          )}
+
+          {studentsPage && studentsPage.last_page > 1 ? (
+            <Card style={styles.paginationCard}>
+              <Text style={styles.paginationInfo}>
+                Halaman {studentsPage.current_page} dari {studentsPage.last_page} · Total{' '}
+                {studentsPage.total} mahasiswa
+              </Text>
+              <View style={styles.actionRow}>
+                <ActionButton
+                  title="Sebelumnya"
+                  variant="outline"
+                  disabled={page <= 1}
+                  onPress={() => setPage((p) => Math.max(1, p - 1))}
+                  style={styles.flex1}
+                />
+                <ActionButton
+                  title="Berikutnya"
+                  variant="outline"
+                  disabled={page >= studentsPage.last_page}
+                  onPress={() => setPage((p) => p + 1)}
+                  style={styles.flex1}
+                />
+              </View>
+            </Card>
+          ) : null}
+        </>
       ) : (
-        students.map((s) => (
-          <Pressable key={s.id} onPress={() => openStudentDetail(s)}>
+        /* Segment 2: Registrasi Wajah Baru */
+        <>
+          <SectionTitle
+            title="Registrasi Wajah Baru"
+            subtitle="Daftarkan mahasiswa & unggah foto wajah ke MinIO dan cache AI"
+          />
+
+          <Card>
+            <View style={styles.segmentRow}>
+              <Pressable
+                onPress={() => setRegMode('existing')}
+                style={[styles.segmentBtn, regMode === 'existing' && styles.segmentBtnActive]}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    regMode === 'existing' && styles.segmentTextActive,
+                  ]}
+                >
+                  Mahasiswa Terdaftar
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setRegMode('new')}
+                style={[styles.segmentBtn, regMode === 'new' && styles.segmentBtnActive]}
+              >
+                <Text style={[styles.segmentText, regMode === 'new' && styles.segmentTextActive]}>
+                  + Mahasiswa Baru
+                </Text>
+              </Pressable>
+            </View>
+
+            {regMode === 'existing' ? (
+              <View>
+                <TextInput
+                  value={regSearch}
+                  onChangeText={setRegSearch}
+                  placeholder="Cari nama atau NPM..."
+                  style={styles.input}
+                  autoCapitalize="none"
+                />
+                <Text style={styles.fieldLabel}>Pilih Mahasiswa</Text>
+                {regLoadingStudents ? (
+                  <ActivityIndicator size="small" color={COLORS.primary} style={styles.loader} />
+                ) : (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.studentChipScroll}
+                  >
+                    {regStudents.map((s) => {
+                      const active = regSelectedStudentId === s.id;
+                      return (
+                        <Pressable
+                          key={s.id}
+                          onPress={() => setRegSelectedStudentId(s.id)}
+                          style={[styles.studentChip, active && styles.chipActive]}
+                        >
+                          <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                            {s.nim} — {s.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+              </View>
+            ) : (
+              <View>
+                <Text style={styles.fieldLabel}>NPM *</Text>
+                <TextInput
+                  value={regNim}
+                  onChangeText={setRegNim}
+                  placeholder="2025099"
+                  style={styles.input}
+                  autoCapitalize="none"
+                />
+                <Text style={styles.fieldLabel}>Nama Lengkap *</Text>
+                <TextInput
+                  value={regName}
+                  onChangeText={setRegName}
+                  placeholder="Nama Mahasiswa"
+                  style={styles.input}
+                />
+                <Text style={styles.fieldLabel}>Email (Opsional)</Text>
+                <TextInput
+                  value={regEmail}
+                  onChangeText={setRegEmail}
+                  placeholder="mahasiswa@student.example.com"
+                  keyboardType="email-address"
+                  autoCapitalize="none"
+                  style={styles.input}
+                />
+                <Text style={styles.fieldLabel}>Program Studi *</Text>
+                <TextInput
+                  value={regProgramStudy}
+                  onChangeText={setRegProgramStudy}
+                  placeholder="Informatika"
+                  style={styles.input}
+                />
+              </View>
+            )}
+
+            <View style={styles.switchRow}>
+              <Text style={styles.switchLabel}>Jadikan Foto Utama (is_primary)</Text>
+              <Switch value={regIsPrimary} onValueChange={setRegIsPrimary} />
+            </View>
+          </Card>
+
+          <Card>
+            <Text style={styles.cardHeading}>Ambil Foto Wajah</Text>
+            <View style={styles.actionRow}>
+              <ActionButton
+                title="Ambil Kamera"
+                variant="outline"
+                onPress={() => handlePickFace('register', 'camera')}
+                style={styles.flex1}
+              />
+              <ActionButton
+                title="Pilih Galeri"
+                variant="outline"
+                onPress={() => handlePickFace('register', 'library')}
+                style={styles.flex1}
+              />
+            </View>
+
+            {regAsset ? (
+              <View>
+                <Image source={{ uri: regAsset.uri }} style={styles.facePreview} resizeMode="cover" />
+                <Pressable onPress={() => setRegAsset(null)} style={styles.clearPreviewBtn}>
+                  <Text style={styles.clearPreviewText}>Hapus Preview</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            <ActionButton
+              title="Simpan Registrasi Wajah"
+              disabled={!regAsset}
+              loading={busy === 'register-face'}
+              onPress={handleRegisterSubmit}
+              style={styles.saveBtn}
+            />
+          </Card>
+
+          {regMode === 'existing' && regSelectedStudentId ? (
             <Card>
               <View style={styles.rowBetween}>
-                <Text style={styles.nimText}>NIM {s.nim}</Text>
-                <StatusBadge status={s.is_active ? 'active' : 'inactive'} />
+                <Text style={styles.cardHeading}>
+                  Galeri Foto Wajah ({regFaces.length})
+                </Text>
+                <Pressable onPress={() => loadRegFaces(regSelectedStudentId)}>
+                  <Text style={styles.refreshLink}>Muat Ulang</Text>
+                </Pressable>
               </View>
-              <Text style={styles.studentTitle}>{s.name}</Text>
-              <Text style={styles.metaText}>{s.program_study}</Text>
+              {regLoadingFaces ? (
+                <ActivityIndicator size="small" color={COLORS.primary} style={styles.loader} />
+              ) : regFaces.length === 0 ? (
+                <Text style={styles.mutedInfo}>Mahasiswa ini belum memiliki foto wajah terdaftar.</Text>
+              ) : (
+                regFaces.map((face) => (
+                  <View key={face.id} style={styles.regFaceRow}>
+                    {face.url ? (
+                      <Image source={{ uri: face.url }} style={styles.regFaceThumb} />
+                    ) : (
+                      <View style={styles.regFaceThumb} />
+                    )}
+                    <View style={styles.flex1}>
+                      <Text style={styles.studentTitle}>Face #{face.id}</Text>
+                      {face.is_primary ? <StatusBadge status="primary" label="PRIMARY" /> : null}
+                    </View>
+                    <Pressable
+                      onPress={() => handleRefreshUrl(face.id, 'register')}
+                      style={styles.iconTextBtn}
+                    >
+                      <Text style={styles.refreshLink}>URL</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => handleDeleteFace(face.id, 'register')}
+                      style={styles.iconTextBtn}
+                    >
+                      <Text style={styles.deleteLink}>Hapus</Text>
+                    </Pressable>
+                  </View>
+                ))
+              )}
             </Card>
-          </Pressable>
-        ))
+          ) : null}
+        </>
       )}
 
       {studentModal}
@@ -507,69 +939,72 @@ export function StudentsScreen() {
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    padding: 16,
-    paddingBottom: 28,
+  scroll: { padding: 16, paddingBottom: 28 },
+  loader: { marginVertical: 20 },
+  segmentRow: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 14,
+    padding: 4,
+    marginBottom: 12,
+    gap: 4,
   },
-  loader: {
-    marginVertical: 24,
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    alignItems: 'center',
   },
+  segmentBtnActive: { backgroundColor: COLORS.primary },
+  segmentText: { fontSize: 12, fontWeight: '700', color: COLORS.muted },
+  segmentTextActive: { color: '#FFFFFF' },
   topControls: {
     flexDirection: 'row',
     gap: 8,
-    marginBottom: 14,
+    marginBottom: 10,
     alignItems: 'center',
   },
-  searchInput: {
-    flex: 1,
-    marginBottom: 0,
-  },
-  addBtn: {
-    paddingHorizontal: 14,
-  },
-  backBtn: {
-    marginBottom: 10,
+  searchInput: { flex: 1, marginBottom: 0 },
+  addBtn: { paddingHorizontal: 14 },
+  filterChipRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  chip: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 11,
     paddingVertical: 6,
+    backgroundColor: COLORS.surface,
   },
-  backBtnText: {
-    color: COLORS.primary,
-    fontSize: 14,
-    fontWeight: '700',
+  studentChipScroll: { marginTop: 4 },
+  studentChip: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: COLORS.bg,
+    marginRight: 8,
   },
+  chipActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  chipText: { fontSize: 12, fontWeight: '600', color: COLORS.muted },
+  chipTextActive: { color: COLORS.primaryDark, fontWeight: '700' },
+  backBtn: { marginBottom: 10, paddingVertical: 6 },
+  backBtnText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
   rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,
   },
-  nimText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.primary,
-  },
-  studentTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginTop: 4,
-  },
-  metaText: {
-    fontSize: 12,
-    color: COLORS.muted,
-    marginTop: 3,
-  },
-  mutedInfo: {
-    fontSize: 13,
-    color: COLORS.muted,
-  },
-  actionRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 12,
-  },
-  flex1: {
-    flex: 1,
-  },
+  nimText: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
+  studentTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text, marginTop: 4 },
+  cardHeading: { fontSize: 14, fontWeight: '700', color: COLORS.text },
+  metaText: { fontSize: 12, color: COLORS.muted, marginTop: 3 },
+  mutedInfo: { fontSize: 13, color: COLORS.muted, marginTop: 6 },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  flex1: { flex: 1 },
   facePreview: {
     width: '100%',
     height: 190,
@@ -577,12 +1012,9 @@ const styles = StyleSheet.create({
     marginTop: 12,
     backgroundColor: '#E2E8F0',
   },
-  faceImage: {
-    width: '100%',
-    height: 200,
-    borderRadius: 10,
-    backgroundColor: '#E2E8F0',
-  },
+  clearPreviewBtn: { alignSelf: 'center', marginTop: 6, padding: 4 },
+  clearPreviewText: { fontSize: 12, fontWeight: '700', color: COLORS.danger },
+  faceImage: { width: '100%', height: 200, borderRadius: 10, backgroundColor: '#E2E8F0' },
   facePlaceholder: {
     width: '100%',
     height: 120,
@@ -591,22 +1023,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  badgeGroup: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
+  badgeGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   switchRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginTop: 12,
   },
-  switchLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.text,
-  },
+  switchLabel: { fontSize: 13, fontWeight: '600', color: COLORS.text },
   consentRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -627,23 +1051,30 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 2,
   },
-  checkboxChecked: {
-    backgroundColor: COLORS.primary,
+  checkboxChecked: { backgroundColor: COLORS.primary },
+  checkMark: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  consentText: { flex: 1, fontSize: 12, color: COLORS.primaryDark, lineHeight: 17 },
+  saveBtn: { marginTop: 14 },
+  paginationCard: { marginTop: 4 },
+  paginationInfo: { fontSize: 12, color: COLORS.muted, textAlign: 'center' },
+  regFaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
   },
-  checkMark: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '800',
+  regFaceThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    backgroundColor: '#E2E8F0',
   },
-  consentText: {
-    flex: 1,
-    fontSize: 12,
-    color: COLORS.primaryDark,
-    lineHeight: 17,
-  },
-  saveBtn: {
-    marginTop: 14,
-  },
+  iconTextBtn: { paddingHorizontal: 8, paddingVertical: 6 },
+  refreshLink: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
+  deleteLink: { fontSize: 12, fontWeight: '700', color: COLORS.danger },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',
@@ -656,34 +1087,19 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
-    padding: 16,
+    padding: 18,
   },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginBottom: 10,
-  },
-  closeText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.primary,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.text,
-    marginTop: 8,
-    marginBottom: 4,
-  },
+  modalTitle: { fontSize: 16, fontWeight: '800', color: COLORS.text, marginBottom: 10 },
+  closeText: { fontSize: 14, fontWeight: '600', color: COLORS.primary },
+  fieldLabel: { fontSize: 12, fontWeight: '700', color: COLORS.text, marginTop: 8, marginBottom: 4 },
   input: {
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
-    backgroundColor: '#F8FAFC',
+    fontSize: 13,
+    backgroundColor: COLORS.bg,
     color: COLORS.text,
     marginBottom: 4,
   },

@@ -10,11 +10,14 @@ import {
   View,
 } from 'react-native';
 import {
+  AI_URL_PRESETS,
   BASE_URL_PRESETS,
   clearApiKey,
+  deriveDefaultAiUrl,
   getApiConfig,
   getUser,
   login,
+  saveAiServiceUrl,
   saveApiKey,
   saveBaseUrl,
   USE_MOCK_API,
@@ -24,31 +27,40 @@ import { ActionButton, Banner, COLORS, Card } from '../components/Ui';
 import { formatError } from '../utils/media';
 
 const DEMO_ACCOUNTS = [
-  { label: 'Dosen 1 (Budi)', email: 'budi@example.com', password: 'password' },
-  { label: 'Dosen 2 (Siti)', email: 'siti@example.com', password: 'password' },
-  { label: 'Admin Sistem', email: 'admin@example.com', password: 'password' },
+  { label: 'Admin Sistem', login: 'admin@example.com', password: 'password', role: 'Admin' },
+  { label: 'Dr. Budi Santoso', login: 'budi@example.com', password: 'password', role: 'Dosen' },
+  { label: 'Dika (Mhs)', login: '2025005', password: '2025005', role: 'Mahasiswa' },
 ] as const;
 
 export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
   const initial = getApiConfig();
   const [mode, setMode] = useState<'login' | 'token'>('login');
+  const [showServerConfig, setShowServerConfig] = useState(false);
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
-  const [email, setEmail] = useState('budi@example.com');
-  const [password, setPassword] = useState('password');
+  const [aiServiceUrl, setAiServiceUrl] = useState(initial.aiServiceUrl);
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
   const [tokenInput, setTokenInput] = useState(initial.apiKey);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleLogin(targetEmail = email, targetPassword = password) {
-    if (!targetEmail.trim() || !targetPassword) {
-      setError('Email dan password wajib diisi.');
+  async function persistServerUrls() {
+    const savedBase = await saveBaseUrl(baseUrl);
+    const savedAi = await saveAiServiceUrl(aiServiceUrl || deriveDefaultAiUrl(savedBase));
+    setBaseUrl(savedBase);
+    setAiServiceUrl(savedAi);
+  }
+
+  async function handleLogin(targetIdentifier = identifier, targetPassword = password) {
+    if (!targetIdentifier.trim() || !targetPassword) {
+      setError('Email/NPM dan password wajib diisi.');
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      await saveBaseUrl(baseUrl);
-      const res = await login(targetEmail.trim(), targetPassword);
+      await persistServerUrls();
+      const res = await login(targetIdentifier.trim(), targetPassword);
       onAuthenticated(res.user);
     } catch (err) {
       setError(formatError(err));
@@ -65,7 +77,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
     setLoading(true);
     setError(null);
     try {
-      await saveBaseUrl(baseUrl);
+      await persistServerUrls();
       await saveApiKey(tokenInput);
       const user = await getUser();
       onAuthenticated(user);
@@ -83,57 +95,45 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <View style={styles.hero}>
-          <View style={styles.logoPill}>
-            <Text style={styles.logoText}>FACE ATTENDANCE</Text>
+        {/* Clean White AI Hero */}
+        <Card style={styles.heroCard}>
+          <View style={styles.brandRow}>
+            <View style={styles.brandBadge}>
+              <Text style={styles.brandBadgeText}>AI</Text>
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.brandName}>FacePresensi AI</Text>
+              <Text style={styles.brandSub}>Biometric Attendance Platform</Text>
+            </View>
           </View>
-          <Text style={styles.title}>Sistem Presensi Wajah</Text>
+          <Text style={styles.title}>Selamat Datang</Text>
           <Text style={styles.subtitle}>
-            Aplikasi mobile dosen untuk sesi kelas, deteksi wajah AI, dan konfirmasi kehadiran.
+            Masuk dengan Email (Admin/Dosen) atau NPM (Mahasiswa) untuk mengakses presensi biometrik YOLO11 + ArcFace.
           </Text>
-        </View>
+          <View style={styles.featureRow}>
+            <View style={styles.featurePill}>
+              <Text style={styles.featureText}>YOLO11 + ArcFace</Text>
+            </View>
+            <View style={styles.featurePill}>
+              <Text style={styles.featureText}>Auto Hadir / Telat</Text>
+            </View>
+            <View style={styles.featurePill}>
+              <Text style={styles.featureText}>Portal NPM</Text>
+            </View>
+          </View>
+        </Card>
 
         <Banner
           message={
             USE_MOCK_API
-              ? 'Mode Mock API aktif (USE_MOCK_API = true). Kamu bisa tes semua alur di HP tanpa backend aktif.'
+              ? 'Mode Mock API aktif (USE_MOCK_API = true). Kamu bisa tes semua alur tanpa backend aktif.'
               : null
           }
           tone="info"
         />
         <Banner message={error} tone="error" onDismiss={() => setError(null)} />
 
-        <Card>
-          <Text style={styles.label}>Server Backend (Laravel API URL)</Text>
-          <TextInput
-            value={baseUrl}
-            onChangeText={setBaseUrl}
-            placeholder="http://127.0.0.1:8000/api"
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.input}
-          />
-          <View style={styles.presetRow}>
-            {BASE_URL_PRESETS.map((preset) => {
-              const active = baseUrl.trim().replace(/\/+$/, '') === preset.url;
-              return (
-                <Pressable
-                  key={preset.url}
-                  onPress={() => setBaseUrl(preset.url)}
-                  style={[styles.chip, active && styles.chipActive]}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {preset.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <Text style={styles.hint}>
-            Jika memakai HP fisik (Expo Go), ganti ke IP LAN laptop (mis. http://192.168.1.10:8000/api).
-          </Text>
-        </Card>
-
+        {/* Login / Token Card */}
         <Card>
           <View style={styles.tabRow}>
             <Pressable
@@ -144,7 +144,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
               style={[styles.modeTab, mode === 'login' && styles.modeTabActive]}
             >
               <Text style={[styles.modeTabText, mode === 'login' && styles.modeTabTextActive]}>
-                Login Akun
+                Login Email / NPM
               </Text>
             </Pressable>
             <Pressable
@@ -162,12 +162,12 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
 
           {mode === 'login' ? (
             <View>
-              <Text style={styles.label}>Email</Text>
+              <Text style={styles.label}>Email / NPM</Text>
               <TextInput
-                value={email}
-                onChangeText={setEmail}
-                placeholder="budi@example.com"
-                keyboardType="email-address"
+                value={identifier}
+                onChangeText={setIdentifier}
+                placeholder="admin@example.com atau 2025005"
+                keyboardType="default"
                 autoCapitalize="none"
                 autoCorrect={false}
                 style={styles.input}
@@ -183,26 +183,29 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
               />
 
               <ActionButton
-                title="Masuk & Dapatkan Token"
+                title="Masuk ke Sistem"
                 onPress={() => handleLogin()}
                 loading={loading}
                 style={styles.submitBtn}
               />
 
-              <Text style={styles.demoHeading}>Login Cepat Akun Seeder:</Text>
-              <View style={styles.presetRow}>
+              <Text style={styles.demoHeading}>Akun Demo Cepat:</Text>
+              <View style={styles.demoGrid}>
                 {DEMO_ACCOUNTS.map((acc) => (
                   <Pressable
-                    key={acc.email}
+                    key={acc.login}
                     disabled={loading}
                     onPress={() => {
-                      setEmail(acc.email);
+                      setIdentifier(acc.login);
                       setPassword(acc.password);
-                      handleLogin(acc.email, acc.password);
+                      handleLogin(acc.login, acc.password);
                     }}
                     style={styles.demoChip}
                   >
-                    <Text style={styles.demoChipText}>{acc.label}</Text>
+                    <Text style={styles.demoChipTitle}>{acc.label}</Text>
+                    <Text style={styles.demoChipSub}>
+                      {acc.role} • {acc.login}
+                    </Text>
                   </Pressable>
                 ))}
               </View>
@@ -232,6 +235,89 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
             </View>
           )}
         </Card>
+
+        {/* Collapsible Server Configuration */}
+        <Card>
+          <Pressable
+            onPress={() => setShowServerConfig((v) => !v)}
+            style={styles.serverToggleRow}
+          >
+            <View style={styles.flex}>
+              <Text style={styles.serverToggleTitle}>Konfigurasi Server Backend & AI</Text>
+              <Text style={styles.serverToggleSub} numberOfLines={1}>
+                API: {baseUrl}
+              </Text>
+            </View>
+            <Text style={styles.serverToggleAction}>
+              {showServerConfig ? 'Tutup' : 'Ubah URL'}
+            </Text>
+          </Pressable>
+
+          {showServerConfig ? (
+            <View style={styles.serverConfigBody}>
+              <Text style={styles.label}>Laravel API URL</Text>
+              <TextInput
+                value={baseUrl}
+                onChangeText={(val) => {
+                  setBaseUrl(val);
+                  setAiServiceUrl(deriveDefaultAiUrl(val));
+                }}
+                placeholder="http://localhost:8000/api"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.input}
+              />
+              <View style={styles.presetRow}>
+                {BASE_URL_PRESETS.map((preset) => {
+                  const active = baseUrl.trim().replace(/\/+$/, '') === preset.url;
+                  return (
+                    <Pressable
+                      key={preset.url}
+                      onPress={() => {
+                        setBaseUrl(preset.url);
+                        setAiServiceUrl(deriveDefaultAiUrl(preset.url));
+                      }}
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                        {preset.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.label}>AI Service URL (YOLO11 + ArcFace)</Text>
+              <TextInput
+                value={aiServiceUrl}
+                onChangeText={setAiServiceUrl}
+                placeholder="http://localhost:8001"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.input}
+              />
+              <View style={styles.presetRow}>
+                {AI_URL_PRESETS.map((preset) => {
+                  const active = aiServiceUrl.trim().replace(/\/+$/, '') === preset.url;
+                  return (
+                    <Pressable
+                      key={preset.url}
+                      onPress={() => setAiServiceUrl(preset.url)}
+                      style={[styles.chip, active && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                        {preset.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text style={styles.hint}>
+                Untuk HP fisik (Expo Go), gunakan IP LAN laptop (mis. http://192.168.1.10:8000/api dan :8001).
+              </Text>
+            </View>
+          ) : null}
+        </Card>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -243,26 +329,41 @@ const styles = StyleSheet.create({
     padding: 16,
     paddingBottom: 32,
   },
-  hero: {
-    marginTop: 8,
-    marginBottom: 16,
+  heroCard: {
+    backgroundColor: COLORS.surface,
+    borderColor: '#C7D2FE',
   },
-  logoPill: {
-    alignSelf: 'flex-start',
-    backgroundColor: COLORS.primarySoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    marginBottom: 8,
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 14,
   },
-  logoText: {
-    color: COLORS.primaryDark,
-    fontSize: 11,
+  brandBadge: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: COLORS.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 15,
     fontWeight: '800',
-    letterSpacing: 0.8,
+  },
+  brandName: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: COLORS.text,
+  },
+  brandSub: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 1,
   },
   title: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '800',
     color: COLORS.text,
   },
@@ -272,23 +373,42 @@ const styles = StyleSheet.create({
     marginTop: 4,
     lineHeight: 19,
   },
-  label: {
-    fontSize: 13,
+  featureRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 12,
+  },
+  featurePill: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  featureText: {
+    fontSize: 11,
     fontWeight: '600',
+    color: COLORS.primaryDark,
+  },
+  label: {
+    fontSize: 12,
+    fontWeight: '700',
     color: COLORS.text,
     marginBottom: 6,
-    marginTop: 6,
+    marginTop: 8,
   },
   input: {
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 10,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
     color: COLORS.text,
-    backgroundColor: '#F8FAFC',
-    marginBottom: 8,
+    backgroundColor: COLORS.bg,
+    marginBottom: 6,
   },
   tokenInput: {
     minHeight: 80,
@@ -306,14 +426,14 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: COLORS.bg,
   },
   chipActive: {
     borderColor: COLORS.primary,
     backgroundColor: COLORS.primarySoft,
   },
   chipText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
     color: COLORS.muted,
   },
@@ -328,46 +448,86 @@ const styles = StyleSheet.create({
   tabRow: {
     flexDirection: 'row',
     backgroundColor: COLORS.bg,
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 4,
-    marginBottom: 12,
+    marginBottom: 10,
   },
   modeTab: {
     flex: 1,
     paddingVertical: 8,
-    borderRadius: 8,
+    borderRadius: 9,
     alignItems: 'center',
   },
   modeTabActive: {
     backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
   },
   modeTabText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
     color: COLORS.muted,
   },
   modeTabTextActive: {
     color: COLORS.primary,
+    fontWeight: '700',
   },
   submitBtn: {
-    marginTop: 8,
+    marginTop: 10,
   },
   demoHeading: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
     color: COLORS.muted,
     marginTop: 16,
     marginBottom: 8,
   },
-  demoChip: {
-    backgroundColor: COLORS.primarySoft,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
+  demoGrid: {
+    gap: 8,
   },
-  demoChipText: {
+  demoChip: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  demoChipTitle: {
     fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.primaryDark,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  demoChipSub: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 1,
+  },
+  serverToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  serverToggleTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  serverToggleSub: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 2,
+  },
+  serverToggleAction: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  serverConfigBody: {
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    paddingTop: 8,
   },
 });
