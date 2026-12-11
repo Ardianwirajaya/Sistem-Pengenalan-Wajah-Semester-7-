@@ -17,31 +17,39 @@ import {
   setOnUnauthorized,
   type User,
 } from './src/api/client';
-import { COLORS, StatusBadge } from './src/components/Ui';
+import { AiStatusPill } from './src/components/AiStatusPill';
+import { COLORS } from './src/components/Ui';
+import { AcademicScreen } from './src/screens/AcademicScreen';
 import { AttendanceScreen } from './src/screens/AttendanceScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
+import { DashboardScreen, type StaffNavTarget } from './src/screens/DashboardScreen';
 import { ReportsScreen } from './src/screens/ReportsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { StudentPortalScreen } from './src/screens/StudentPortalScreen';
 import { StudentsScreen } from './src/screens/StudentsScreen';
 
-type TabKey = 'attendance' | 'students' | 'reports' | 'settings';
+type StaffTabKey = 'dashboard' | 'attendance' | 'students' | 'reports' | 'academic';
 
-const TABS: { key: TabKey; label: string; title: string }[] = [
-  { key: 'attendance', label: 'Presensi', title: 'Presensi & Scan AI' },
+const STAFF_TABS: { key: StaffTabKey; label: string; title: string }[] = [
+  { key: 'dashboard', label: 'Dashboard', title: 'FacePresensi AI' },
+  { key: 'attendance', label: 'Presensi', title: 'Kamera Presensi' },
   { key: 'students', label: 'Mahasiswa', title: 'Mahasiswa & Wajah' },
-  { key: 'reports', label: 'Laporan', title: 'Laporan Kehadiran' },
-  { key: 'settings', label: 'API & Akun', title: 'Pengaturan API & Akun' },
+  { key: 'reports', label: 'Laporan', title: 'Rekap & Laporan' },
+  { key: 'academic', label: 'Akademik', title: 'Akademik & Jadwal' },
 ];
 
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<User | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>('attendance');
+  const [activeTab, setActiveTab] = useState<StaffTabKey>('dashboard');
+  const [studentsSegment, setStudentsSegment] = useState<'list' | 'register'>('list');
+  const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     setOnUnauthorized(() => {
       clearApiKey();
       setUser(null);
+      setShowSettings(false);
     });
 
     let mounted = true;
@@ -67,7 +75,20 @@ export default function App() {
     };
   }, []);
 
-  const currentTabMeta = TABS.find((t) => t.key === activeTab) ?? TABS[0];
+  function handleStaffNavigate(
+    tab: StaffNavTarget,
+    opts?: { studentsSegment?: 'list' | 'register' },
+  ) {
+    if (opts?.studentsSegment) {
+      setStudentsSegment(opts.studentsSegment);
+    } else if (tab === 'students') {
+      setStudentsSegment('list');
+    }
+    setShowSettings(false);
+    setActiveTab(tab);
+  }
+
+  const currentTabMeta = STAFF_TABS.find((t) => t.key === activeTab) ?? STAFF_TABS[0];
 
   return (
     <View style={styles.outerBackdrop}>
@@ -76,13 +97,46 @@ export default function App() {
         {booting ? (
           <View style={styles.bootContainer}>
             <ActivityIndicator size="large" color={COLORS.primary} />
-            <Text style={styles.bootText}>Memeriksa koneksi & token API...</Text>
+            <Text style={styles.bootText}>Memverifikasi sesi &amp; koneksi API...</Text>
           </View>
         ) : !user ? (
           <AuthScreen
             onAuthenticated={(authedUser) => {
               setUser(authedUser);
-              setActiveTab('attendance');
+              setShowSettings(false);
+              setActiveTab('dashboard');
+            }}
+          />
+        ) : showSettings ? (
+          <View style={styles.appContainer}>
+            <View style={styles.header}>
+              <View style={styles.headerLeft}>
+                <Text style={styles.headerTitle}>API &amp; Pengaturan Akun</Text>
+                <Text style={styles.headerSubtitle} numberOfLines={1}>
+                  {user.name} · {user.role.toUpperCase()}
+                </Text>
+              </View>
+              <AiStatusPill compact />
+            </View>
+            <View style={styles.content}>
+              <SettingsScreen
+                user={user}
+                onUserUpdated={setUser}
+                onLoggedOut={() => {
+                  setUser(null);
+                  setShowSettings(false);
+                }}
+                onBack={() => setShowSettings(false)}
+              />
+            </View>
+          </View>
+        ) : user.role === 'mahasiswa' ? (
+          <StudentPortalScreen
+            user={user}
+            onOpenSettings={() => setShowSettings(true)}
+            onLoggedOut={() => {
+              setUser(null);
+              setShowSettings(false);
             }}
           />
         ) : (
@@ -92,38 +146,50 @@ export default function App() {
               <View style={styles.headerLeft}>
                 <Text style={styles.headerTitle}>{currentTabMeta.title}</Text>
                 <Text style={styles.headerSubtitle} numberOfLines={1}>
-                  {user.name} · {user.email}
+                  {user.name} · {user.role.toUpperCase()}
                 </Text>
               </View>
-              <StatusBadge status="primary" label={user.role.toUpperCase()} />
+              <View style={styles.headerRight}>
+                <AiStatusPill compact />
+                <Pressable onPress={() => setShowSettings(true)} style={styles.settingsPill}>
+                  <Text style={styles.settingsPillText}>API/Akun</Text>
+                </Pressable>
+              </View>
             </View>
 
             {/* Active Screen Content */}
             <View style={styles.content}>
-              {activeTab === 'attendance' ? <AttendanceScreen /> : null}
-              {activeTab === 'students' ? <StudentsScreen /> : null}
-              {activeTab === 'reports' ? <ReportsScreen /> : null}
-              {activeTab === 'settings' ? (
-                <SettingsScreen
-                  user={user}
-                  onUserUpdated={setUser}
-                  onLoggedOut={() => setUser(null)}
-                />
+              {activeTab === 'dashboard' ? (
+                <DashboardScreen onNavigate={handleStaffNavigate} />
               ) : null}
+              {activeTab === 'attendance' ? <AttendanceScreen /> : null}
+              {activeTab === 'students' ? (
+                <StudentsScreen initialSegment={studentsSegment} />
+              ) : null}
+              {activeTab === 'reports' ? <ReportsScreen /> : null}
+              {activeTab === 'academic' ? <AcademicScreen /> : null}
             </View>
 
-            {/* Bottom Navigation Bar */}
+            {/* Bottom Navigation Bar (5 Tabs) */}
             <View style={styles.bottomNav}>
-              {TABS.map((tab) => {
+              {STAFF_TABS.map((tab) => {
                 const active = activeTab === tab.key;
                 return (
                   <Pressable
                     key={tab.key}
-                    onPress={() => setActiveTab(tab.key)}
+                    onPress={() => {
+                      if (tab.key === 'students') {
+                        setStudentsSegment('list');
+                      }
+                      setActiveTab(tab.key);
+                    }}
                     style={[styles.navItem, active && styles.navItemActive]}
                   >
                     <View style={[styles.navDot, active && styles.navDotActive]} />
-                    <Text style={[styles.navLabel, active && styles.navLabelActive]}>
+                    <Text
+                      style={[styles.navLabel, active && styles.navLabelActive]}
+                      numberOfLines={1}
+                    >
                       {tab.label}
                     </Text>
                   </Pressable>
@@ -168,25 +234,43 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
   },
   headerLeft: {
     flex: 1,
   },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   headerTitle: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '800',
     color: COLORS.text,
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 11,
     color: COLORS.muted,
     marginTop: 2,
+  },
+  settingsPill: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  settingsPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
   },
   content: {
     flex: 1,
@@ -196,14 +280,16 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.surface,
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
-    paddingVertical: 8,
-    paddingHorizontal: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 4,
+    gap: 2,
   },
   navItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 6,
+    paddingHorizontal: 2,
     borderRadius: 10,
   },
   navItemActive: {
@@ -214,13 +300,13 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 999,
     backgroundColor: 'transparent',
-    marginBottom: 4,
+    marginBottom: 3,
   },
   navDotActive: {
     backgroundColor: COLORS.primary,
   },
   navLabel: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '600',
     color: COLORS.muted,
   },

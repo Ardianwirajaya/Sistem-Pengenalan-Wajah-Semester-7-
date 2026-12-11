@@ -1,4 +1,5 @@
 import * as ImagePicker from 'expo-image-picker';
+import { Alert, Platform } from 'react-native';
 
 export function todayYmd(): string {
   const now = new Date();
@@ -13,9 +14,37 @@ export function formatDateOnly(value?: string | null): string {
   return value.slice(0, 10);
 }
 
+export function formatDateTimeId(value?: string | null): string {
+  if (!value) return '—';
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return value;
+  return dt.toLocaleString('id-ID');
+}
+
+export function formatTimeId(value?: string | null): string {
+  if (!value) return '—';
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return value.slice(11, 16) || value;
+  return dt.toLocaleTimeString('id-ID');
+}
+
 export function formatError(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   return 'Terjadi kesalahan tak terduga.';
+}
+
+export function confirmAction(title: string, message: string, onConfirm: () => void): void {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    if (window.confirm(`${title}\n\n${message}`)) {
+      onConfirm();
+    }
+    return;
+  }
+
+  Alert.alert(title, message, [
+    { text: 'Batal', style: 'cancel' },
+    { text: 'Lanjutkan', style: 'destructive', onPress: onConfirm },
+  ]);
 }
 
 export async function pickImageAsset(
