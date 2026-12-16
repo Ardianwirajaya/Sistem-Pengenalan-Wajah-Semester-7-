@@ -1,0 +1,55 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Node
+node_modules/
+dist/
+build/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Docker volumes (defensive — shouldn't appear outside Docker)
+pgdata/
+miniodata/
+
+# Temp
+tmp/
+*.tmp
+
+ai-service/runs/
+ai-service/train/
+ai-service/test/
+ai-service/valid/
+ai-service/__pycache__/
+ai-service/cache_embedding.pkl
+ai-service/*.pt
+ai-service/*.task
+# AI datasets, models, caches
+ai-service/train/
+ai-service/valid/
+ai-service/test/
+ai-service/runs/
+ai-service/__pycache__/
+ai-service/cache_embedding.pkl
+ai-service/*.pt
+ai-service/*.task
+ai-service/data.yaml
