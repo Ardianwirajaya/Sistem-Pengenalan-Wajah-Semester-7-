@@ -60,13 +60,8 @@ class ClassScheduleController extends Controller
 
     public function destroy(ClassSchedule $classSchedule)
     {
-        if ($classSchedule->attendanceSessions()->exists()) {
-            return response()->json([
-                'message' => 'Cannot delete schedule: attendance sessions exist.',
-                'errors' => ['schedule' => ['Cannot delete schedule: attendance sessions exist.']],
-            ], 422);
-        }
-
+        // Cascade: schedule → sessions → details/recognitions (FK cascade)
+        $classSchedule->attendanceSessions()->delete();
         $classSchedule->delete();
 
         return response()->json(['message' => 'Schedule deleted.']);

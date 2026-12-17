@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
@@ -10,6 +10,7 @@ import { StudentsPage } from './pages/StudentsPage';
 import { LogsReportsPage } from './pages/LogsReportsPage';
 import { AcademicPage } from './pages/AcademicPage';
 import { StudentDashboardPage } from './pages/StudentDashboardPage';
+import { UsersPage } from './pages/UsersPage';
 
 function SessionLoader() {
   return (
@@ -40,6 +41,13 @@ function StudentProtectedRoute() {
   return <StudentDashboardPage />;
 }
 
+function AdminProtectedRoute() {
+  const { user, loading } = useAuth();
+  if (loading) return <SessionLoader />;
+  if (user?.role !== 'admin') return <Navigate to="/" replace />;
+  return <Outlet />;
+}
+
 function PublicOnlyLogin() {
   const { token, user, loading } = useAuth();
   if (loading) return null;
@@ -67,6 +75,9 @@ export function App() {
           <Route path="/student/dashboard" element={<StudentProtectedRoute />} />
           <Route element={<StaffProtectedRoutes />}>
             <Route path="/" element={<DashboardPage />} />
+            <Route element={<AdminProtectedRoute />}>
+              <Route path="/users" element={<UsersPage />} />
+            </Route>
             <Route path="/recognition" element={<RecognitionPage />} />
             <Route path="/register-face" element={<RegisterFacePage />} />
             <Route path="/students" element={<StudentsPage />} />

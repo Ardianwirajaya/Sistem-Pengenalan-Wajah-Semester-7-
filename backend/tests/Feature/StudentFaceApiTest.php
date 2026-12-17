@@ -8,10 +8,25 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
+use Illuminate\Support\Facades\Http;
 
 class StudentFaceApiTest extends TestCase
 {
     use RefreshDatabase;
+
+        protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::fake([
+            '*/register' => Http::response([
+                'embedding' => array_fill(0, 512, 0.01),
+                'model_version' => 'arcface-test',
+                'dimension' => 512,
+            ], 200),
+        ]);
+        Http::preventStrayRequests();
+    }
 
     private function loginAsAdmin(): string
     {
@@ -54,8 +69,9 @@ class StudentFaceApiTest extends TestCase
 
         $response->assertStatus(201)
             ->assertJsonPath('student_id', $student->id)
-            ->assertJsonPath('embedding', null)
-            ->assertJsonPath('model_version', null);
+            ->assertJsonPath('model_version', 'arcface-test');
+
+        $this->assertCount(512, $response->json('embedding'));
 
         $objectKey = $response->json('object_key');
         $this->assertNotEmpty($objectKey);
@@ -208,5 +224,21 @@ class StudentFaceApiTest extends TestCase
             $this->assertArrayHasKey('url', $face);
             $this->assertNotEmpty($face['url']);
         }
+    }
+
+        public function test_upload_succeeds_even_if_ai_fails(): void
+    {
+        Storage::fake('minio');
+        Http::fake(['*/register' => Http::response('down', 500)]);
+
+        $token = $this->loginAsAdmin();
+        $student = $this->makeStudent();
+
+        $this->withHeaders([
+            'Authorization' => "Bearer $token",
+            'Accept' => 'application/json',
+        ])->post("/api/students/{$student->id}/faces", [
+            'photo' => UploadedFile::fake()->image('face.jpg'),
+        ])->assertStatus(201);
     }
 }

@@ -48,33 +48,6 @@ class DatabaseSeeder extends Seeder
             ]
         );
 
-        // 2. Courses
-        $algo = Course::firstOrCreate(['code' => 'IF101'], ['name' => 'Algoritma & Pemrograman', 'sks' => 3, 'is_active' => true]);
-        $db   = Course::firstOrCreate(['code' => 'IF201'], ['name' => 'Basis Data', 'sks' => 3, 'is_active' => true]);
-        $web  = Course::firstOrCreate(['code' => 'IF301'], ['name' => 'Pemrograman Web', 'sks' => 3, 'is_active' => true]);
-
-        // 3. Classes
-        $if1a = Kelas::firstOrCreate(
-            ['course_id' => $algo->id, 'name' => 'IF-1A', 'academic_year' => '2025/2026'],
-            ['semester' => 1, 'is_active' => true]
-        );
-
-        $if2a = Kelas::firstOrCreate(
-            ['course_id' => $db->id, 'name' => 'IF-2A', 'academic_year' => '2025/2026'],
-            ['semester' => 3, 'is_active' => true]
-        );
-
-        $if3a = Kelas::firstOrCreate(
-            ['course_id' => $web->id, 'name' => 'IF-3A', 'academic_year' => '2025/2026'],
-            ['semester' => 5, 'is_active' => true]
-        );
-
-        // 4. Class schedules
-        ClassSchedule::firstOrCreate(['class_id' => $if1a->id, 'day' => 'Senin',  'start_time' => '08:00'], ['end_time' => '09:40', 'room' => 'R.301']);
-        ClassSchedule::firstOrCreate(['class_id' => $if1a->id, 'day' => 'Rabu',   'start_time' => '13:00'], ['end_time' => '14:40', 'room' => 'Lab.2']);
-        ClassSchedule::firstOrCreate(['class_id' => $if2a->id, 'day' => 'Selasa', 'start_time' => '10:00'], ['end_time' => '11:40', 'room' => 'R.205']);
-        ClassSchedule::firstOrCreate(['class_id' => $if3a->id, 'day' => 'Kamis',  'start_time' => '08:00'], ['end_time' => '09:40', 'room' => 'Lab.3']);
-
         // 5. Students (matching folder names in ai-service/train/)
         $students = [
             ['nim' => '2025001', 'name' => 'Ardian',  'email' => 'ardian@student.example.com'],
@@ -139,14 +112,6 @@ class DatabaseSeeder extends Seeder
         $allStudents->each(function (Student $student) {
             $student->ensureUserAccount(true);
         });
-
-        // Daftarkan mahasiswa ke kelas aktif agar Auto-Alpha bekerja saat sesi ditutup
-        $studentIds = $allStudents->pluck('id')->all();
-        if (! empty($studentIds)) {
-            $if1a->students()->syncWithoutDetaching($studentIds);
-            $if2a->students()->syncWithoutDetaching($studentIds);
-            $if3a->students()->syncWithoutDetaching($studentIds);
-        }
 
         // 6. ML models
         MlModel::firstOrCreate(

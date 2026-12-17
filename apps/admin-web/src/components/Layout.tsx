@@ -5,6 +5,7 @@ import {
   ScanFace,
   UserPlus,
   Users,
+  UserCog,
   ClipboardList,
   BookOpen,
   LogOut,
@@ -15,14 +16,21 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { AiStatusPill } from './AiStatusPill';
 
-const navItems = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/recognition', label: 'Kamera Presensi', icon: ScanFace },
-  { to: '/register-face', label: 'Registrasi Wajah', icon: UserPlus },
-  { to: '/students', label: 'Mahasiswa & Wajah', icon: Users },
-  { to: '/logs', label: 'Rekap & Laporan', icon: ClipboardList },
-  { to: '/academic', label: 'Akademik & Jadwal', icon: BookOpen },
-];
+const navItems: Array<{
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  end?: boolean;
+  adminOnly?: boolean;
+}> = [
+    { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+    { to: '/recognition', label: 'Kamera Presensi', icon: ScanFace },
+    { to: '/register-face', label: 'Registrasi Wajah', icon: UserPlus },
+    { to: '/students', label: 'Mahasiswa & Wajah', icon: Users },
+    { to: '/logs', label: 'Rekap & Laporan', icon: ClipboardList },
+    { to: '/academic', label: 'Akademik & Jadwal', icon: BookOpen },
+    { to: '/users', label: 'Pengguna', icon: UserCog, adminOnly: true },
+  ];
 
 export function Layout() {
   const { user, logout } = useAuth();
@@ -46,9 +54,8 @@ export function Layout() {
 
       {/* Sidebar Clean White */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 border-r border-slate-200 bg-white flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 w-64 border-r border-slate-200 bg-white flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
       >
         <div className="flex items-center justify-between px-5 py-5 border-b border-slate-200">
           <div className="flex items-center gap-3">
@@ -70,27 +77,28 @@ export function Layout() {
         </div>
 
         <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                onClick={() => setSidebarOpen(false)}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
-                    isActive
+          {navItems
+            .filter((item) => !item.adminOnly || user?.role === 'admin')
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  onClick={() => setSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${isActive
                       ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/80 shadow-2xs'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
-                  }`
-                }
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
-              </NavLink>
-            );
-          })}
+                    }`
+                  }
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
         </nav>
 
         <div className="border-t border-slate-200 p-4 space-y-3">

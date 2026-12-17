@@ -6,6 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Course;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use App\Models\AttendanceSession;
+use App\Models\ClassSchedule;
+use App\Models\Kelas;
+use Illuminate\Support\Facades\DB;
 
 class CourseController extends Controller
 {
@@ -17,7 +21,7 @@ class CourseController extends Controller
             $search = $request->input('search');
             $query->where(function ($q) use ($search) {
                 $q->where('name', 'ilike', "%{$search}%")
-                  ->orWhere('code', 'ilike', "%{$search}%");
+                    ->orWhere('code', 'ilike', "%{$search}%");
             });
         }
 
@@ -59,12 +63,13 @@ class CourseController extends Controller
 
     public function destroy(Course $course)
     {
-        if ($course->classes()->exists()) {
-            return response()->json([
-                'message' => 'Cannot delete course: it still has classes.',
-                'errors' => ['course' => ['Cannot delete course: it still has classes.']],
-            ], 422);
-        }
+        $classIds = $course->classes()->pluck('id');
+        $scheduleIds = ClassSchedule::whereIn('class_id', $classIds)->pluck('id');
+
+        AttendanceSession::whereIn('class_schedule_id', $scheduleIds)->delete();
+        DB::table('class_student')->whereIn('class_id', $classIds)->delete();
+        ClassSchedule::whereIn('class_id', $classIds)->delete();
+        Kelas::whereIn('id', $classIds)->delete();
 
         $course->delete();
 
