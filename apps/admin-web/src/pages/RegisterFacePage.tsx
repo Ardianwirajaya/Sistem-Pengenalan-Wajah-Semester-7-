@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Camera,
   Upload,
@@ -12,15 +13,42 @@ import {
   Search,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 import { WebcamCapture } from '../components/WebcamCapture';
-import type { Student, StudentFace } from '../types/api';
+import type { StudentFace } from '../types/api';
 
 export function RegisterFacePage() {
+  const queryClient = useQueryClient();
   const [mode, setMode] = useState<'existing' | 'new'>('existing');
-  const [students, setStudents] = useState<Student[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearch = useDebouncedValue(searchTerm, 300);
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
-  const [loadingStudents, setLoadingStudents] = useState(true);
+
+  const studentsQuery = useQuery({
+    queryKey: ['students', 'picker', debouncedSearch],
+    queryFn: () => api.getStudents({ search: debouncedSearch || undefined, per_page: 50 }),
+  });
+
+  const students = studentsQuery.data?.data ?? [];
+  const loadingStudents = studentsQuery.isPending;
+
+  const facesQuery = useQuery({
+    queryKey: ['student-faces', selectedStudentId],
+    queryFn: () => api.getStudentFaces(Number(selectedStudentId)),
+    enabled: mode === 'existing' && !!selectedStudentId,
+  });
+
+  const faces = facesQuery.data ?? [];
+  const loadingFaces = facesQuery.isPending && !!selectedStudentId;
+
+  useEffect(() => {
+    const list = studentsQuery.data?.data;
+    if (!list) return;
+    setSelectedStudentId((prev) => {
+      if (prev && list.some((s) => String(s.id) === prev)) return prev;
+      return list.length > 0 ? String(list[0].id) : '';
+    });
+  }, [studentsQuery.data]);
 
   const [nim, setNim] = useState('');
   const [name, setName] = useState('');
@@ -32,34 +60,17 @@ export function RegisterFacePage() {
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [isPrimary, setIsPrimary] = useState(true);
 
-  const [faces, setFaces] = useState<StudentFace[]>([]);
-  const [loadingFaces, setLoadingFaces] = useState(false);
-
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const fetchStudents = useCallback(async (search = '') => {
-    setLoadingStudents(true);
-    try {
-      const res = await api.getStudents({ search, per_page: 50 });
-      setStudents(res.data);
-      setSelectedStudentId((prev) => {
-        if (prev && res.data.some((s) => String(s.id) === prev)) {
-          return prev;
-        }
-        return res.data.length > 0 ? String(res.data[0].id) : '';
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat daftar mahasiswa.');
-    } finally {
-      setLoadingStudents(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchStudents();
-  }, [fetchStudents]);
+  const fetchError =
+    studentsQuery.error instanceof Error
+      ? studentsQuery.error.message
+      : studentsQuery.error
+        ? 'Gagal memuat daftar mahasiswa.'
+        : null;
+  const error = actionError ?? fetchError;
 
   useEffect(() => {
     return () => {
@@ -69,41 +80,21 @@ export function RegisterFacePage() {
     };
   }, [photoPreview]);
 
-  const loadStudentFaces = useCallback(async (studentId: number) => {
-    setLoadingFaces(true);
-    try {
-      const data = await api.getStudentFaces(studentId);
-      setFaces(data);
-    } catch {
-      setFaces([]);
-    } finally {
-      setLoadingFaces(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (mode === 'existing' && selectedStudentId) {
-      loadStudentFaces(Number(selectedStudentId));
-    } else {
-      setFaces([]);
-    }
-  }, [mode, selectedStudentId, loadStudentFaces]);
-
   const handleUploadFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setPhotoFile(file);
     setPhotoPreview(URL.createObjectURL(file));
-    setError(null);
+    setActionError(null);
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setActionError(null);
     setSuccess(null);
 
     if (!photoFile) {
-      setError('Ambil foto dari webcam atau unggah file foto wajah terlebih dahulu.');
+      setActionError('Ambil foto dari webcam atau unggah file foto wajah terlebih dahulu.');
       return;
     }
 
@@ -120,7 +111,6 @@ export function RegisterFacePage() {
           is_active: true,
         });
         targetStudentId = createdStudent.id;
-        setStudents((prev) => [createdStudent, ...prev]);
         setSelectedStudentId(String(createdStudent.id));
         setMode('existing');
         setNim('');
@@ -134,29 +124,42 @@ export function RegisterFacePage() {
       setSuccess('Foto wajah berhasil didaftarkan & disinkronkan ke AI Service!');
       setPhotoFile(null);
       setPhotoPreview(null);
-      await loadStudentFaces(targetStudentId);
+
+      await queryClient.invalidateQueries({ queryKey: ['students'] });
+      await queryClient.invalidateQueries({
+        queryKey: ['student-faces', String(targetStudentId)],
+      });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Gagal mendaftarkan wajah.');
+      setActionError(err instanceof ApiError ? err.message : 'Gagal mendaftarkan wajah.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDeleteFace = async (faceId: number) => {
+    setActionError(null);
     try {
       await api.deleteStudentFace(faceId);
-      setFaces((prev) => prev.filter((f) => f.id !== faceId));
+      await queryClient.invalidateQueries({
+        queryKey: ['student-faces', selectedStudentId],
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menghapus foto wajah.');
+      setActionError(err instanceof Error ? err.message : 'Gagal menghapus foto wajah.');
     }
   };
 
   const handleRefreshUrl = async (faceId: number) => {
     try {
       const { url } = await api.refreshFaceUrl(faceId);
-      setFaces((prev) => prev.map((f) => (f.id === faceId ? { ...f, url } : f)));
+      queryClient.setQueryData<StudentFace[]>(
+        ['student-faces', selectedStudentId],
+        (old) => {
+          if (!old) return old;
+          return old.map((f) => (f.id === faceId ? { ...f, url } : f));
+        }
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memperbarui signed URL foto.');
+      setActionError(err instanceof Error ? err.message : 'Gagal memperbarui signed URL foto.');
     }
   };
 
@@ -221,7 +224,6 @@ export function RegisterFacePage() {
                     value={searchTerm}
                     onChange={(e) => {
                       setSearchTerm(e.target.value);
-                      fetchStudents(e.target.value);
                     }}
                     placeholder="Cari nama atau NPM..."
                     className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none"
@@ -426,7 +428,7 @@ export function RegisterFacePage() {
             </h2>
             <button
               type="button"
-              onClick={() => loadStudentFaces(Number(selectedStudentId))}
+              onClick={() => queryClient.invalidateQueries({ queryKey: ['student-faces', selectedStudentId] })}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingFaces ? 'animate-spin' : ''}`} />

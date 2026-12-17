@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Camera,
   Loader2,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { WebcamCapture, type WebcamSnapshot } from '../components/WebcamCapture';
-import type { AttendanceSession, ClassSchedule, LivenessMetrics } from '../types/api';
+import type { AttendanceSession, LivenessMetrics } from '../types/api';
 
 const HOLD_DURATION_MS = 5000;
 const UNKNOWN_FAIL_DURATION_MS = 5000;
@@ -132,10 +133,8 @@ function ProgressRing({ progress, size = 76 }: { progress: number; size?: number
 }
 
 export function RecognitionPage() {
-  const [openSessions, setOpenSessions] = useState<AttendanceSession[]>([]);
-  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
+  const queryClient = useQueryClient();
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
-  const [activeSessionDetail, setActiveSessionDetail] = useState<AttendanceSession | null>(null);
 
   // Form buka sesi baru
   const [showNewSession, setShowNewSession] = useState(false);
@@ -160,47 +159,45 @@ export function RecognitionPage() {
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
-  const loadSessionDetail = useCallback(async (sessionId: number) => {
-    try {
-      const detail = await api.getAttendanceSession(sessionId);
-      setActiveSessionDetail(detail);
-    } catch {
-      // Abaikan error refresh sementara
-    }
-  }, []);
+  const openSessionsQuery = useQuery({
+    queryKey: ['attendance-sessions', 'open'],
+    queryFn: () => api.getAttendanceSessions({ status: 'open' }),
+  });
 
-  const loadInitialData = useCallback(async () => {
-    try {
-      const [sessionsRes, schedulesRes] = await Promise.all([
-        api.getAttendanceSessions({ status: 'open' }),
-        api.getClassSchedules(),
-      ]);
+  const schedulesQuery = useQuery({
+    queryKey: ['class-schedules'],
+    queryFn: () => api.getClassSchedules(),
+  });
 
-      setOpenSessions(sessionsRes.data);
-      setSchedules(schedulesRes);
+  const openSessions: AttendanceSession[] = openSessionsQuery.data?.data ?? [];
+  const schedules = schedulesQuery.data ?? [];
 
-      setSelectedSessionId((prev) =>
-        prev || (sessionsRes.data.length > 0 ? String(sessionsRes.data[0].id) : '')
-      );
-      setNewScheduleId((prev) =>
-        prev || (schedulesRes.length > 0 ? String(schedulesRes[0].id) : '')
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data sesi dan jadwal.');
-    }
-  }, []);
+  const sessionDetailQuery = useQuery({
+    queryKey: ['attendance-sessions', 'detail', selectedSessionId],
+    queryFn: () => api.getAttendanceSession(Number(selectedSessionId)),
+    enabled: !!selectedSessionId,
+  });
+
+  const activeSessionDetail = sessionDetailQuery.data ?? null;
+
+  const fetchError = (() => {
+    const qErr =
+      openSessionsQuery.error ?? schedulesQuery.error ?? sessionDetailQuery.error;
+    if (!qErr) return null;
+    return qErr instanceof Error ? qErr.message : 'Gagal memuat data sesi dan jadwal.';
+  })();
 
   useEffect(() => {
-    loadInitialData();
-  }, [loadInitialData]);
+    if (!selectedSessionId && openSessions.length > 0) {
+      setSelectedSessionId(String(openSessions[0].id));
+    }
+  }, [openSessions, selectedSessionId]);
 
   useEffect(() => {
-    if (!selectedSessionId) {
-      setActiveSessionDetail(null);
-      return;
+    if (!newScheduleId && schedules.length > 0) {
+      setNewScheduleId(String(schedules[0].id));
     }
-    loadSessionDetail(Number(selectedSessionId));
-  }, [selectedSessionId, loadSessionDetail]);
+  }, [schedules, newScheduleId]);
 
   // Real-time ticker untuk cincin progres 5 detik & jeda cooldown
   useEffect(() => {
@@ -311,7 +308,7 @@ export function RecognitionPage() {
               });
               setNowTs(Date.now());
 
-              await loadSessionDetail(sessionId);
+              await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
             } catch (recErr) {
               if (cancelled) return;
               if (recErr instanceof ApiError && recErr.status === 422) {
@@ -376,7 +373,6 @@ export function RecognitionPage() {
               if (cancelled) break;
             }
           } else if (stableMatchRef.current && missCountRef.current < MAX_BRIEF_MISSES) {
-            // Toleransi 1-2 frame meleset saat pengguna menengok/mengangguk untuk liveness
             missCountRef.current += 1;
             const existing = stableMatchRef.current;
             const livenessState = evaluateLivenessStep(
@@ -450,7 +446,7 @@ export function RecognitionPage() {
     return () => {
       cancelled = true;
     };
-  }, [cameraActive, selectedSessionId, loadSessionDetail]);
+  }, [cameraActive, selectedSessionId, queryClient]);
 
   const handleCreateSession = async () => {
     if (!newScheduleId || !newDate) return;
@@ -463,7 +459,7 @@ export function RecognitionPage() {
         date: newDate,
         batas_terlambat_menit: Number(newLateLimit) || 15,
       });
-      setOpenSessions((prev) => [created, ...prev]);
+      await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
       setSelectedSessionId(String(created.id));
       setShowNewSession(false);
     } catch (err) {
@@ -491,9 +487,8 @@ export function RecognitionPage() {
       setSessionNotice(
         `${res.message} (Hadir: ${res.summary.hadir}, Terlambat: ${res.summary.terlambat}, Alpha: ${res.summary.alpha})`
       );
-      await loadSessionDetail(Number(selectedSessionId));
-      const refreshed = await api.getAttendanceSessions({ status: 'open' });
-      setOpenSessions(refreshed.data);
+      await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal menutup sesi.');
     } finally {
@@ -518,18 +513,15 @@ export function RecognitionPage() {
   // Bingkai Biometric Scanner bersih tanpa bounding box
   const biometricOverlay = (
     <div className="pointer-events-none absolute inset-0">
-      {/* Sudut bingkai tipis Indigo / Cyan */}
       <div className="absolute top-4 left-4 h-8 w-8 rounded-tl-xl border-t-2 border-l-2 border-sky-400/90" />
       <div className="absolute top-4 right-4 h-8 w-8 rounded-tr-xl border-t-2 border-r-2 border-indigo-400/90" />
       <div className="absolute bottom-4 left-4 h-8 w-8 rounded-bl-xl border-b-2 border-l-2 border-indigo-400/90" />
       <div className="absolute bottom-4 right-4 h-8 w-8 rounded-br-xl border-b-2 border-r-2 border-sky-400/90" />
 
-      {/* Animasi garis pindai halus saat aktif mendeteksi / memindai */}
       {(stableMatch || unknownHoldActive) && !cooldownRemainingMs && (
         <div className="animate-ai-scanline absolute inset-x-10 h-0.5 bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_12px_rgba(14,165,233,0.85)]" />
       )}
 
-      {/* Pill status ringan */}
       <div className="absolute top-4 left-14">
         {!selectedSessionId ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 border border-amber-200 px-3 py-1 text-[11px] font-semibold text-amber-700 shadow-xs">
@@ -558,7 +550,6 @@ export function RecognitionPage() {
         )}
       </div>
 
-      {/* Cincin progres elegan saat mendeteksi 5 detik */}
       {stableMatch && !cooldownRemainingMs && (
         <div className="absolute bottom-4 right-4 flex items-center gap-2 rounded-2xl bg-white/95 border border-slate-200 px-3 py-2 shadow-md">
           <div className="relative flex items-center justify-center">
@@ -603,7 +594,6 @@ export function RecognitionPage() {
         )}
       </div>
 
-      {/* Pilihan Sesi Presensi */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="flex-1 space-y-1.5">
@@ -687,10 +677,10 @@ export function RecognitionPage() {
         )}
       </div>
 
-      {error && (
+      {(error || fetchError) && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
-          <span>{error}</span>
+          <span>{error ?? fetchError}</span>
         </div>
       )}
 
@@ -702,7 +692,6 @@ export function RecognitionPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Panel Kamera Biometrik */}
         <div className="lg:col-span-7">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -731,7 +720,6 @@ export function RecognitionPage() {
           </div>
         </div>
 
-        {/* Kartu Status AI Real-Time */}
         <div className="lg:col-span-5">
           <div className="h-full rounded-2xl border border-slate-200 bg-white p-5 shadow-xs flex flex-col justify-between space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -886,7 +874,6 @@ export function RecognitionPage() {
         </div>
       </div>
 
-      {/* Daftar Kehadiran Sesi */}
       {selectedSessionId && (
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">

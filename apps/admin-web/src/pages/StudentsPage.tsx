@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Search,
   Plus,
@@ -12,16 +13,42 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { PaginatedResponse, Student, StudentFace } from '../types/api';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
+import type { Student, StudentFace } from '../types/api';
+
+type DetailData = { detail: Student; faces: StudentFace[] };
 
 export function StudentsPage() {
-  const [data, setData] = useState<PaginatedResponse<Student> | null>(null);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [activeFilter, setActiveFilter] = useState<'all' | 'true' | 'false'>('all');
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
+  const studentsQuery = useQuery({
+    queryKey: ['students', 'list', debouncedSearch, activeFilter, page],
+    queryFn: () =>
+      api.getStudents({
+        search: debouncedSearch || undefined,
+        is_active: activeFilter === 'all' ? undefined : activeFilter,
+        per_page: 10,
+        page,
+      }),
+  });
+
+  const data = studentsQuery.data ?? null;
+  const loading = studentsQuery.isPending;
+  const fetchError =
+    studentsQuery.error instanceof Error
+      ? studentsQuery.error.message
+      : studentsQuery.error
+        ? 'Gagal memuat data mahasiswa.'
+        : null;
+
+  const [actionError, setActionError] = useState<string | null>(null);
+  const bannerError = actionError ?? fetchError;
+
+  // Form modal
   const [formOpen, setFormOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [nim, setNim] = useState('');
@@ -32,32 +59,33 @@ export function StudentsPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const [detailStudent, setDetailStudent] = useState<Student | null>(null);
-  const [detailFaces, setDetailFaces] = useState<StudentFace[]>([]);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailError, setDetailError] = useState<string | null>(null);
+  // Detail modal
+  const [detailStudentId, setDetailStudentId] = useState<number | null>(null);
+  const [detailPreview, setDetailPreview] = useState<Student | null>(null);
+  const [detailActionError, setDetailActionError] = useState<string | null>(null);
 
-  const loadStudents = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getStudents({
-        search: search || undefined,
-        is_active: activeFilter === 'all' ? undefined : activeFilter,
-        per_page: 10,
-        page,
-      });
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data mahasiswa.');
-    } finally {
-      setLoading(false);
-    }
-  }, [search, activeFilter, page]);
+  const detailQuery = useQuery({
+    queryKey: ['students', 'detail', detailStudentId],
+    queryFn: async () => {
+      const [detail, faces] = await Promise.all([
+        api.getStudent(detailStudentId as number),
+        api.getStudentFaces(detailStudentId as number),
+      ]);
+      return { detail, faces };
+    },
+    enabled: detailStudentId !== null,
+  });
 
-  useEffect(() => {
-    loadStudents();
-  }, [loadStudents]);
+  const detailStudent = detailQuery.data?.detail ?? detailPreview;
+  const detailFaces = detailQuery.data?.faces ?? [];
+  const loadingDetail = detailStudentId !== null && detailQuery.isPending;
+  const detailError =
+    detailActionError ??
+    (detailQuery.error instanceof Error
+      ? detailQuery.error.message
+      : detailQuery.error
+        ? 'Gagal memuat detail wajah mahasiswa.'
+        : null);
 
   const openCreateModal = () => {
     setEditingStudent(null);
@@ -99,7 +127,7 @@ export function StudentsPage() {
         await api.createStudent(payload);
       }
       setFormOpen(false);
-      await loadStudents();
+      await queryClient.invalidateQueries({ queryKey: ['students'] });
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : 'Gagal menyimpan data mahasiswa.');
     } finally {
@@ -109,47 +137,54 @@ export function StudentsPage() {
 
   const handleDeleteStudent = async (student: Student) => {
     if (!window.confirm(`Hapus mahasiswa "${student.name}" (${student.nim})?`)) return;
+    setActionError(null);
     try {
       await api.deleteStudent(student.id);
-      await loadStudents();
+      await queryClient.invalidateQueries({ queryKey: ['students'] });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menghapus mahasiswa.');
+      setActionError(err instanceof Error ? err.message : 'Gagal menghapus mahasiswa.');
     }
   };
 
-  const openDetailModal = async (student: Student) => {
-    setDetailStudent(student);
-    setLoadingDetail(true);
-    setDetailError(null);
-    try {
-      const [detail, faces] = await Promise.all([
-        api.getStudent(student.id),
-        api.getStudentFaces(student.id),
-      ]);
-      setDetailStudent(detail);
-      setDetailFaces(faces);
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : 'Gagal memuat detail wajah mahasiswa.');
-    } finally {
-      setLoadingDetail(false);
-    }
+  const openDetailModal = (student: Student) => {
+    setDetailPreview(student);
+    setDetailStudentId(student.id);
+    setDetailActionError(null);
+  };
+
+  const closeDetailModal = () => {
+    setDetailStudentId(null);
+    setDetailPreview(null);
+    setDetailActionError(null);
   };
 
   const handleDeleteFace = async (faceId: number) => {
     if (!window.confirm('Hapus foto wajah ini?')) return;
-    setDetailError(null);
+    setDetailActionError(null);
     try {
       await api.deleteStudentFace(faceId);
-      setDetailFaces((prev) => prev.filter((f) => f.id !== faceId));
+      await queryClient.invalidateQueries({
+        queryKey: ['students', 'detail', detailStudentId],
+      });
     } catch (err) {
-      setDetailError(err instanceof Error ? err.message : 'Gagal menghapus foto.');
+      setDetailActionError(err instanceof Error ? err.message : 'Gagal menghapus foto.');
     }
   };
 
   const handleRefreshFaceUrl = async (faceId: number) => {
+    if (detailStudentId === null) return;
     try {
       const { url } = await api.refreshFaceUrl(faceId);
-      setDetailFaces((prev) => prev.map((f) => (f.id === faceId ? { ...f, url } : f)));
+      queryClient.setQueryData<DetailData>(
+        ['students', 'detail', detailStudentId],
+        (old) => {
+          if (!old) return old;
+          return {
+            ...old,
+            faces: old.faces.map((f) => (f.id === faceId ? { ...f, url } : f)),
+          };
+        }
+      );
     } catch {
       // ignore
     }
@@ -175,14 +210,13 @@ export function StudentsPage() {
         </button>
       </div>
 
-      {error && (
+      {bannerError && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
-          <span>{error}</span>
+          <span>{bannerError}</span>
         </div>
       )}
 
-      {/* Filter Bar */}
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -211,7 +245,6 @@ export function StudentsPage() {
         </select>
       </div>
 
-      {/* Table */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -321,7 +354,6 @@ export function StudentsPage() {
         )}
       </div>
 
-      {/* Modal Tambah/Edit Mahasiswa */}
       {formOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
@@ -420,8 +452,7 @@ export function StudentsPage() {
         </div>
       )}
 
-      {/* Modal Detail Wajah Mahasiswa */}
-      {detailStudent && (
+      {detailStudentId !== null && detailStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
           <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -433,7 +464,7 @@ export function StudentsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setDetailStudent(null)}
+                onClick={closeDetailModal}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />

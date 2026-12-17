@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
@@ -9,8 +10,18 @@ import { RegisterFacePage } from './pages/RegisterFacePage';
 import { StudentsPage } from './pages/StudentsPage';
 import { LogsReportsPage } from './pages/LogsReportsPage';
 import { AcademicPage } from './pages/AcademicPage';
-import { StudentDashboardPage } from './pages/StudentDashboardPage';
 import { UsersPage } from './pages/UsersPage';
+import { StudentDashboardPage } from './pages/StudentDashboardPage';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 function SessionLoader() {
   return (
@@ -23,21 +34,17 @@ function SessionLoader() {
 
 function StaffProtectedRoutes() {
   const { token, user, loading } = useAuth();
-
   if (loading) return <SessionLoader />;
   if (!token) return <Navigate to="/login" replace />;
   if (user?.role === 'mahasiswa') return <Navigate to="/student/dashboard" replace />;
-
   return <Layout />;
 }
 
 function StudentProtectedRoute() {
   const { token, user, loading } = useAuth();
-
   if (loading) return <SessionLoader />;
   if (!token) return <Navigate to="/login" replace />;
   if (user && user.role !== 'mahasiswa') return <Navigate to="/" replace />;
-
   return <StudentDashboardPage />;
 }
 
@@ -68,26 +75,28 @@ function RoleHomeRedirect() {
 
 export function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<PublicOnlyLogin />} />
-          <Route path="/student/dashboard" element={<StudentProtectedRoute />} />
-          <Route element={<StaffProtectedRoutes />}>
-            <Route path="/" element={<DashboardPage />} />
-            <Route element={<AdminProtectedRoute />}>
-              <Route path="/users" element={<UsersPage />} />
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<PublicOnlyLogin />} />
+            <Route path="/student/dashboard" element={<StudentProtectedRoute />} />
+            <Route element={<StaffProtectedRoutes />}>
+              <Route path="/" element={<DashboardPage />} />
+              <Route path="/recognition" element={<RecognitionPage />} />
+              <Route path="/register-face" element={<RegisterFacePage />} />
+              <Route path="/students" element={<StudentsPage />} />
+              <Route path="/logs" element={<LogsReportsPage />} />
+              <Route path="/academic" element={<AcademicPage />} />
+              <Route element={<AdminProtectedRoute />}>
+                <Route path="/users" element={<UsersPage />} />
+              </Route>
             </Route>
-            <Route path="/recognition" element={<RecognitionPage />} />
-            <Route path="/register-face" element={<RegisterFacePage />} />
-            <Route path="/students" element={<StudentsPage />} />
-            <Route path="/logs" element={<LogsReportsPage />} />
-            <Route path="/academic" element={<AcademicPage />} />
-          </Route>
-          <Route path="*" element={<RoleHomeRedirect />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+            <Route path="*" element={<RoleHomeRedirect />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
 

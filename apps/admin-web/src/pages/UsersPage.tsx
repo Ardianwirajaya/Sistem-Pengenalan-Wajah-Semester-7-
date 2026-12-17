@@ -2,11 +2,27 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { UserPlus, Loader2, AlertCircle, Search, CheckCircle2, X, Edit2, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import type { AuthUser } from '../types/api';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 export function UsersPage() {
-  const [users, setUsers] = useState<AuthUser[]>([]);
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
-  const [loading, setLoading] = useState(true);
+  const debouncedSearch = useDebouncedValue(search, 300);
+
+  const usersQuery = useQuery({
+    queryKey: ['users', debouncedSearch],
+    queryFn: () => api.getUsers(debouncedSearch || undefined),
+  });
+  const fetchError = usersQuery.error instanceof Error
+  ? usersQuery.error.message
+  : usersQuery.error
+    ? 'Gagal memuat daftar pengguna.'
+    : null;
+
+  const users = usersQuery.data ?? [];
+  const loading = usersQuery.isPending;
+
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -21,20 +37,6 @@ export function UsersPage() {
   const [confirm, setConfirm] = useState('');
   const [role, setRole] = useState<'dosen' | 'admin'>('dosen');
   const [isActive, setIsActive] = useState(true);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setUsers(await api.getUsers(search || undefined));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat daftar pengguna.');
-    } finally {
-      setLoading(false);
-    }
-  }, [search]);
-
-  useEffect(() => { load(); }, [load]);
 
   const openCreate = () => {
     setEditingId(null);
@@ -62,10 +64,7 @@ export function UsersPage() {
     try {
       if (editingId) {
         const payload: Record<string, unknown> = {
-          name: name.trim(),
-          email: email.trim(),
-          role,
-          is_active: isActive,
+          name: name.trim(), email: email.trim(), role, is_active: isActive,
         };
         if (password) {
           payload.password = password;
@@ -75,17 +74,13 @@ export function UsersPage() {
         setNotice(res.message);
       } else {
         const res = await api.registerUser({
-          name: name.trim(),
-          email: email.trim(),
-          password,
-          password_confirmation: confirm,
-          role,
-          is_active: isActive,
+          name: name.trim(), email: email.trim(), password,
+          password_confirmation: confirm, role, is_active: isActive,
         });
         setNotice(res.message);
       }
       setModalOpen(false);
-      await load();
+      await queryClient.invalidateQueries({ queryKey: ['users'] });
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : 'Gagal menyimpan akun.');
     } finally {
@@ -93,18 +88,19 @@ export function UsersPage() {
     }
   };
 
+
   const handleDelete = async (u: AuthUser) => {
     if (!window.confirm(`Hapus akun "${u.name}" (${u.email})?`)) return;
-    setError(null);
-    setNotice(null);
+    setError(null); setNotice(null);
     try {
       const res = await api.deleteUser(u.id);
       setNotice(res.message);
-      await load();
+      await queryClient.invalidateQueries({ queryKey: ['users'] });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal menghapus akun.');
     }
   };
+
 
   return (
     <div className="space-y-6">
@@ -125,7 +121,7 @@ export function UsersPage() {
         </button>
       </div>
 
-      {error && (
+      {(error || fetchError) && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
           <span>{error}</span>
@@ -184,20 +180,18 @@ export function UsersPage() {
                     <td className="px-6 py-4 font-semibold text-slate-900">{u.name}</td>
                     <td className="px-6 py-4 text-slate-600">{u.email}</td>
                     <td className="px-6 py-4">
-                      <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                        u.role === 'admin'
-                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                          : 'border-sky-200 bg-sky-50 text-sky-700'
-                      }`}>
+                      <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${u.role === 'admin'
+                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                        : 'border-sky-200 bg-sky-50 text-sky-700'
+                        }`}>
                         {u.role}
                       </span>
                     </td>
                     <td className="px-6 py-4">
-                      <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                        u.is_active
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                          : 'border-slate-200 bg-slate-100 text-slate-500'
-                      }`}>
+                      <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${u.is_active
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-slate-100 text-slate-500'
+                        }`}>
                         {u.is_active ? 'Aktif' : 'Nonaktif'}
                       </span>
                     </td>

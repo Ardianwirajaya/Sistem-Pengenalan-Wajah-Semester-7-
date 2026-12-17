@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Cpu,
   Users,
@@ -17,39 +17,36 @@ import { api } from '../lib/api';
 import type { AiHealthStatus, AttendanceSession, DashboardSummary } from '../types/api';
 
 export function DashboardPage() {
-  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [recentSessions, setRecentSessions] = useState<AttendanceSession[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
+  const dashboardQuery = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: async () => {
       const [aiRes, summaryRes, sessionsRes] = await Promise.all([
         api.getAiHealth(),
         api.getDashboardSummary(),
         api.getAttendanceSessions({ page: 1 }),
       ]);
+      return { aiRes, summaryRes, sessionsRes };
+    },
+  });
 
-      setAiHealth(aiRes);
-      setSummary(summaryRes);
-      setRecentSessions(sessionsRes.data.slice(0, 6));
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Gagal memuat statistik dashboard. Pastikan backend Laravel berjalan.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const aiHealth: AiHealthStatus | null = dashboardQuery.data?.aiRes ?? null;
+  const summary: DashboardSummary | null = dashboardQuery.data?.summaryRes ?? null;
+  const recentSessions: AttendanceSession[] =
+    dashboardQuery.data?.sessionsRes?.data.slice(0, 6) ?? [];
+  const loading = dashboardQuery.isPending;
+  const isFetching = dashboardQuery.isFetching;
+  const error =
+    dashboardQuery.error instanceof Error
+      ? dashboardQuery.error.message
+      : dashboardQuery.error
+        ? 'Gagal memuat statistik dashboard. Pastikan backend Laravel berjalan.'
+        : null;
 
-  useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+  const handleRefresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  };
 
   const activeSessionsCount = recentSessions.filter(
     (s) => s.status === 'open' || s.status === 'active'
@@ -78,8 +75,8 @@ export function DashboardPage() {
 
         <button
           type="button"
-          onClick={loadDashboard}
-          disabled={loading}
+          onClick={handleRefresh}
+          disabled={isFetching}
           className="inline-flex items-center gap-2 self-start rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs disabled:opacity-50 transition cursor-pointer"
         >
           <RefreshCw className={`h-3.5 w-3.5 text-indigo-600 ${loading ? 'animate-spin' : ''}`} />

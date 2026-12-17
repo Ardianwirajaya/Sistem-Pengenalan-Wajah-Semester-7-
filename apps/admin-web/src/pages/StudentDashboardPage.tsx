@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useState, useEffect, type ChangeEvent, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   ScanFace,
@@ -18,15 +19,25 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
 import { AiStatusPill } from '../components/AiStatusPill';
-import type { StudentPortalResponse } from '../types/api';
 
 export function StudentDashboardPage() {
+  const queryClient = useQueryClient();
   const { logout } = useAuth();
   const navigate = useNavigate();
 
-  const [portal, setPortal] = useState<StudentPortalResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const portalQuery = useQuery({
+    queryKey: ['student-me'],
+    queryFn: () => api.getStudentMyAttendance(),
+  });
+
+  const portal = portalQuery.data ?? null;
+  const loading = portalQuery.isPending;
+  const error =
+    portalQuery.error instanceof Error
+      ? portalQuery.error.message
+      : portalQuery.error
+        ? 'Gagal memuat data mahasiswa.'
+        : null;
 
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
@@ -35,7 +46,6 @@ export function StudentDashboardPage() {
     null
   );
 
-  // Modal Ubah Password
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -45,23 +55,6 @@ export function StudentDashboardPage() {
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
-  const loadPortal = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.getStudentMyAttendance();
-      setPortal(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data mahasiswa.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadPortal();
-  }, [loadPortal]);
 
   useEffect(() => {
     return () => {
@@ -98,7 +91,7 @@ export function StudentDashboardPage() {
       });
       setPhotoFile(null);
       setPhotoPreview(null);
-      await loadPortal();
+      await queryClient.invalidateQueries({ queryKey: ['student-me'] });
     } catch (err) {
       setFaceMessage({
         type: 'error',
@@ -114,10 +107,7 @@ export function StudentDashboardPage() {
     setPasswordMessage(null);
 
     if (newPassword !== confirmPassword) {
-      setPasswordMessage({
-        type: 'error',
-        text: 'Konfirmasi password baru tidak cocok.',
-      });
+      setPasswordMessage({ type: 'error', text: 'Konfirmasi password baru tidak cocok.' });
       return;
     }
 
@@ -271,20 +261,18 @@ export function StudentDashboardPage() {
                         Persentase Kehadiran
                       </span>
                       <span
-                        className={`text-2xl font-bold font-mono ${
-                          belowThreshold ? 'text-rose-600' : 'text-indigo-600'
-                        }`}
+                        className={`text-2xl font-bold font-mono ${belowThreshold ? 'text-rose-600' : 'text-indigo-600'
+                          }`}
                       >
                         {attendancePct}%
                       </span>
                     </div>
                     <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          belowThreshold
-                            ? 'bg-rose-500'
-                            : 'bg-gradient-to-r from-indigo-600 to-sky-500'
-                        }`}
+                        className={`h-full rounded-full transition-all duration-300 ${belowThreshold
+                          ? 'bg-rose-500'
+                          : 'bg-gradient-to-r from-indigo-600 to-sky-500'
+                          }`}
                         style={{ width: `${attendancePct}%` }}
                       />
                     </div>
@@ -340,11 +328,10 @@ export function StudentDashboardPage() {
 
                 {faceMessage && (
                   <div
-                    className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${
-                      faceMessage.type === 'success'
-                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                        : 'border-rose-200 bg-rose-50 text-rose-700'
-                    }`}
+                    className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${faceMessage.type === 'success'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-rose-200 bg-rose-50 text-rose-700'
+                      }`}
                   >
                     {faceMessage.type === 'success' ? (
                       <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
@@ -471,17 +458,16 @@ export function StudentDashboardPage() {
                           </td>
                           <td className="px-5 py-3">
                             <span
-                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                item.status === 'present' || item.status === 'Hadir'
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                  : item.status === 'late' || item.status === 'Terlambat'
-                                    ? 'border-amber-200 bg-amber-50 text-amber-700'
-                                    : item.status === 'excused' || item.status === 'Izin'
-                                      ? 'border-sky-200 bg-sky-50 text-sky-700'
-                                      : item.status === 'absent' || item.status === 'Alpha'
-                                        ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                        : 'border-slate-200 bg-slate-100 text-slate-600'
-                              }`}
+                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${item.status === 'present' || item.status === 'Hadir'
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : item.status === 'late' || item.status === 'Terlambat'
+                                  ? 'border-amber-200 bg-amber-50 text-amber-700'
+                                  : item.status === 'excused' || item.status === 'Izin'
+                                    ? 'border-sky-200 bg-sky-50 text-sky-700'
+                                    : item.status === 'absent' || item.status === 'Alpha'
+                                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                      : 'border-slate-200 bg-slate-100 text-slate-600'
+                                }`}
                             >
                               {item.status === 'present' || item.status === 'Hadir'
                                 ? 'Hadir'
@@ -525,11 +511,10 @@ export function StudentDashboardPage() {
 
             {passwordMessage && (
               <div
-                className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${
-                  passwordMessage.type === 'success'
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-rose-200 bg-rose-50 text-rose-700'
-                }`}
+                className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${passwordMessage.type === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-rose-200 bg-rose-50 text-rose-700'
+                  }`}
               >
                 {passwordMessage.type === 'success' ? (
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
