@@ -27,15 +27,17 @@ import { ReportsScreen } from './src/screens/ReportsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { StudentPortalScreen } from './src/screens/StudentPortalScreen';
 import { StudentsScreen } from './src/screens/StudentsScreen';
+import { UsersScreen } from './src/screens/UsersScreen';
 
-type StaffTabKey = 'dashboard' | 'attendance' | 'students' | 'reports' | 'academic';
+type StaffTabKey = 'dashboard' | 'attendance' | 'students' | 'reports' | 'academic' | 'users';
 
-const STAFF_TABS: { key: StaffTabKey; label: string; title: string }[] = [
+const STAFF_TABS: { key: StaffTabKey; label: string; title: string; adminOnly?: boolean }[] = [
   { key: 'dashboard', label: 'Dashboard', title: 'FacePresensi AI' },
   { key: 'attendance', label: 'Presensi', title: 'Kamera Presensi' },
   { key: 'students', label: 'Mahasiswa', title: 'Mahasiswa & Wajah' },
   { key: 'reports', label: 'Laporan', title: 'Rekap & Laporan' },
   { key: 'academic', label: 'Akademik', title: 'Akademik & Jadwal' },
+  { key: 'users', label: 'Pengguna', title: 'Pengelolaan Akun', adminOnly: true },
 ];
 
 export default function App() {
@@ -168,11 +170,12 @@ export default function App() {
               ) : null}
               {activeTab === 'reports' ? <ReportsScreen /> : null}
               {activeTab === 'academic' ? <AcademicScreen /> : null}
+              {activeTab === 'users' && user.role === 'admin' ? <UsersScreen /> : null}
             </View>
 
-            {/* Bottom Navigation Bar (5 Tabs) */}
+            {/* Bottom Navigation Bar */}
             <View style={styles.bottomNav}>
-              {STAFF_TABS.map((tab) => {
+              {STAFF_TABS.filter((tab) => !tab.adminOnly || user.role === 'admin').map((tab) => {
                 const active = activeTab === tab.key;
                 return (
                   <Pressable
@@ -189,6 +192,8 @@ export default function App() {
                     <Text
                       style={[styles.navLabel, active && styles.navLabelActive]}
                       numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.82}
                     >
                       {tab.label}
                     </Text>

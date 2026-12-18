@@ -1,4 +1,3 @@
-import type { ImagePickerAsset } from 'expo-image-picker';
 import type {
   AttendanceDetail,
   AttendanceReport,
@@ -8,6 +7,7 @@ import type {
   Course,
   Kelas,
   PaginatedResponse,
+  PhotoAsset,
   RecognitionResult,
   RecognitionSession,
   SessionStatus,
@@ -285,7 +285,7 @@ export const mockApi = {
     return found;
   },
 
-  async uploadRecognitionPhoto(attendanceSessionId: number, _asset: ImagePickerAsset): Promise<RecognitionSession> {
+  async uploadRecognitionPhoto(attendanceSessionId: number, _asset: PhotoAsset): Promise<RecognitionSession> {
     await delay(700);
     const session = mockAttendanceSessions.find((s) => s.id === attendanceSessionId);
     if (!session || session.status !== 'open') {
@@ -417,7 +417,7 @@ export const mockApi = {
 
   async uploadStudentFace(
     studentId: number,
-    asset: ImagePickerAsset,
+    asset: PhotoAsset,
     isPrimary: boolean,
   ): Promise<StudentFace> {
     await delay(550);

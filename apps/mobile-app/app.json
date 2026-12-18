@@ -8,6 +8,13 @@
     "userInterfaceStyle": "light",
     "plugins": [
       [
+        "expo-camera",
+        {
+          "cameraPermission": "Aplikasi membutuhkan akses kamera untuk pemindaian wajah biometrik dan registrasi wajah mahasiswa.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
         "expo-image-picker",
         {
           "photosPermission": "Aplikasi membutuhkan akses galeri untuk memilih foto kelas atau foto wajah mahasiswa.",

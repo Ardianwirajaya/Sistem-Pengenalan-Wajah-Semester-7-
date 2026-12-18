@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Pressable,
   RefreshControl,
@@ -10,141 +12,179 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type { ImagePickerAsset } from 'expo-image-picker';
 import {
   ApiError,
   closeAttendanceSession,
-  confirmRecognition,
   createAttendanceSession,
   getAttendanceSession,
   getAttendanceSessions,
-  getClasses,
-  getCourses,
   getSchedules,
-  getStudents,
   isSessionOpenStatus,
   normalizeAttendanceStatus,
-  pollRecognitionUntilDone,
-  updateAttendanceSessionStatus,
   uploadRecognitionPhoto,
   type AttendanceSession,
-  type AttendanceStatus,
   type ClassSchedule,
-  type ConfirmationItem,
-  type Course,
-  type Kelas,
-  type RecognitionResult,
+  type LivenessMetrics,
+  type PhotoAsset,
   type RecognitionSession,
-  type SessionStatus,
-  type Student,
 } from '../api/client';
-import { StudentPickerModal } from '../components/StudentPickerModal';
-import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
-import { confirmAction, formatDateOnly, formatError, formatTimeId, pickImageAsset, todayYmd } from '../utils/media';
+import { LiveCameraCapture, type CameraSnapshot } from '../components/LiveCameraCapture';
+import { ActionButton, Banner, COLORS, Card, StatusBadge } from '../components/Ui';
+import {
+  confirmAction,
+  formatDateOnly,
+  formatError,
+  formatTimeId,
+  pickImageAsset,
+  todayYmd,
+} from '../utils/media';
 
-interface DraftConfirmation {
-  recognition_result_id: number;
-  student_id: number | null;
-  student_label: string;
-  status: AttendanceStatus;
+const HOLD_DURATION_MS = 5000;
+const UNKNOWN_FAIL_DURATION_MS = 5000;
+const LOOP_DELAY_MS = 500;
+const SUCCESS_COOLDOWN_MS = 3500;
+const FAIL_COOLDOWN_MS = 3000;
+const EAR_DROP_DELTA = 0.05;
+const YAW_DELTA_DEG = 7;
+const PITCH_DELTA_DEG = 5;
+const MAX_BRIEF_MISSES = 3;
+
+interface LivenessBaseline {
+  ear: number;
+  yaw: number;
+  pitch: number;
 }
 
-type AutoScanResult =
+function evaluateLivenessStep(
+  existingBaseline: LivenessBaseline | null,
+  alreadyVerified: boolean,
+  metrics?: LivenessMetrics | null,
+): { initialLiveness: LivenessBaseline | null; livenessVerified: boolean } {
+  if (!metrics || metrics.ear <= 0) {
+    return { initialLiveness: existingBaseline, livenessVerified: alreadyVerified };
+  }
+
+  const initialLiveness = existingBaseline ?? {
+    ear: metrics.ear,
+    yaw: metrics.yaw,
+    pitch: metrics.pitch,
+  };
+
+  const earDrop = initialLiveness.ear - metrics.ear;
+  const yawDelta = Math.abs(metrics.yaw - initialLiveness.yaw);
+  const pitchDelta = Math.abs(metrics.pitch - initialLiveness.pitch);
+
+  const triggered =
+    Boolean(metrics.blink_detected) ||
+    earDrop >= EAR_DROP_DELTA ||
+    yawDelta >= YAW_DELTA_DEG ||
+    pitchDelta >= PITCH_DELTA_DEG;
+
+  return {
+    initialLiveness,
+    livenessVerified: alreadyVerified || triggered,
+  };
+}
+
+interface FaceVoteEntry {
+  studentId: number;
+  name: string;
+  nim: string;
+  count: number;
+  bestScore: number;
+}
+
+interface StableMatchState {
+  studentId: number;
+  name: string;
+  nim: string;
+  score: number;
+  startedAt: number;
+  votes: Record<number, FaceVoteEntry>;
+  initialLiveness: LivenessBaseline | null;
+  livenessVerified: boolean;
+}
+
+type ScanOutcome =
   | {
       kind: 'success';
       studentName: string;
       studentNim: string;
       statusLabel: string;
       recordedAt: string;
+      until: number;
     }
-  | {
-      kind: 'failed';
-      message: string;
-    };
-
-const ATTENDANCE_STATUS_OPTIONS: { value: AttendanceStatus; label: string }[] = [
-  { value: 'present', label: 'Hadir' },
-  { value: 'late', label: 'Telat' },
-  { value: 'excused', label: 'Izin' },
-  { value: 'absent', label: 'Alpha' },
-  { value: 'unknown', label: 'Unk' },
-];
-
-function isSmallFaceBbox(bbox: number[] | null): boolean {
-  if (!bbox || bbox.length < 4) return false;
-  const width = Math.abs(bbox[2] - bbox[0]);
-  const height = Math.abs(bbox[3] - bbox[1]);
-  return width > 0 && height > 0 && (width < 40 || height < 40);
-}
-
-function buildInitialDrafts(results: RecognitionResult[]): Record<number, DraftConfirmation> {
-  const drafts: Record<number, DraftConfirmation> = {};
-  for (const r of results) {
-    const student = r.candidate_student ?? null;
-    const isMatched = r.status === 'matched' && (student !== null || r.candidate_student_id !== null);
-    drafts[r.id] = {
-      recognition_result_id: r.id,
-      student_id: isMatched ? (student ? student.id : r.candidate_student_id) : null,
-      student_label: isMatched
-        ? student
-          ? `${student.nim} · ${student.name}`
-          : `Mahasiswa #${r.candidate_student_id}`
-        : 'Tidak Dikenali (Unknown)',
-      status: isMatched ? 'present' : 'unknown',
-    };
-  }
-  return drafts;
-}
+  | { kind: 'failed'; message: string; until: number };
 
 export function AttendanceScreen() {
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [classes, setClasses] = useState<Kelas[]>([]);
-  const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
-  const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
+  const [openSessions, setOpenSessions] = useState<AttendanceSession[]>([]);
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
-  const [recentSessions, setRecentSessions] = useState<AttendanceSession[]>([]);
-  const [students, setStudents] = useState<Student[]>([]);
-  const [sessionDate, setSessionDate] = useState(todayYmd());
-  const [lateLimitInput, setLateLimitInput] = useState('15');
-  const [loadingList, setLoadingList] = useState(true);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [activeSessionDetail, setActiveSessionDetail] = useState<AttendanceSession | null>(null);
+  const [photoMode, setPhotoMode] = useState<'webcam' | 'upload'>('webcam');
+
+  // Form buka sesi baru
+  const [showNewSession, setShowNewSession] = useState(false);
+  const [newScheduleId, setNewScheduleId] = useState<string>('');
+  const [newDate, setNewDate] = useState<string>(todayYmd);
+  const [newLateLimit, setNewLateLimit] = useState<string>('15');
+  const [creatingSession, setCreatingSession] = useState(false);
+  const [closingSession, setClosingSession] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
-  const [activeSession, setActiveSession] = useState<AttendanceSession | null>(null);
-  const [scanMode, setScanMode] = useState<'auto' | 'manual'>('auto');
-  const [autoResult, setAutoResult] = useState<AutoScanResult | null>(null);
-  const [activeRecognition, setActiveRecognition] = useState<RecognitionSession | null>(null);
-  const [selectedAsset, setSelectedAsset] = useState<ImagePickerAsset | null>(null);
-  const [drafts, setDrafts] = useState<Record<number, DraftConfirmation>>({});
-  const [pickerResultId, setPickerResultId] = useState<number | null>(null);
-  const [pollingInfo, setPollingInfo] = useState<{
-    status: string;
-    attempt: number;
-    maxAttempts: number;
-  } | null>(null);
+  // State kamera & pemindaian otomatis
+  const [cameraActive, setCameraActive] = useState(false);
+  const captureSnapshotRef = useRef<(() => Promise<CameraSnapshot | null>) | null>(null);
+  const stableMatchRef = useRef<StableMatchState | null>(null);
+  const missCountRef = useRef<number>(0);
+  const unknownStartedAtRef = useRef<number | null>(null);
+  const outcomeUntilRef = useRef<number>(0);
 
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [stableMatch, setStableMatch] = useState<StableMatchState | null>(null);
+  const [unknownHoldActive, setUnknownHoldActive] = useState(false);
+  const [scanOutcome, setScanOutcome] = useState<ScanOutcome | null>(null);
+  const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+
+  // State upload foto single-shot
+  const [uploadAsset, setUploadAsset] = useState<PhotoAsset | null>(null);
+  const [uploadProcessing, setUploadProcessing] = useState(false);
+  const [uploadRecording, setUploadRecording] = useState(false);
+  const [uploadResult, setUploadResult] = useState<RecognitionSession | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // Animated scanline (top 12% <-> 84%)
+  const scanlineAnim = useRef(new Animated.Value(0)).current;
+
+  const loadSessionDetail = useCallback(async (sessionId: number) => {
+    try {
+      const detail = await getAttendanceSession(sessionId);
+      setActiveSessionDetail(detail);
+    } catch {
+      // Abaikan error refresh sementara
+    }
+  }, []);
 
   const loadInitialData = useCallback(async () => {
     try {
-      setError(null);
-      const [courseList, classList, scheds, sessPage, studPage] = await Promise.all([
-        getCourses(),
-        getClasses(),
+      const [sessionsRes, schedulesRes] = await Promise.all([
+        getAttendanceSessions({ status: 'open' }),
         getSchedules(),
-        getAttendanceSessions(),
-        getStudents({ is_active: true, per_page: 100 }),
       ]);
-      setCourses(courseList);
-      setClasses(classList);
-      setSchedules(scheds);
-      setRecentSessions(sessPage.data);
-      setStudents(studPage.data);
+
+      setOpenSessions(sessionsRes.data);
+      setSchedules(schedulesRes);
+
+      setSelectedSessionId((prev) =>
+        prev || (sessionsRes.data.length > 0 ? String(sessionsRes.data[0].id) : ''),
+      );
+      setNewScheduleId((prev) =>
+        prev || (schedulesRes.length > 0 ? String(schedulesRes[0].id) : ''),
+      );
     } catch (err) {
       setError(formatError(err));
     } finally {
-      setLoadingList(false);
       setRefreshing(false);
     }
   }, []);
@@ -153,680 +193,498 @@ export function AttendanceScreen() {
     loadInitialData();
   }, [loadInitialData]);
 
-  function selectRecognition(rec: RecognitionSession | null) {
-    setActiveRecognition(rec);
-    setDrafts(rec?.results ? buildInitialDrafts(rec.results) : {});
-  }
-
-  async function openSessionDetail(sessionId: number) {
-    setBusyAction('load-session');
-    setError(null);
-    setNotice(null);
-    setAutoResult(null);
-    try {
-      const detail = await getAttendanceSession(sessionId);
-      setActiveSession(detail);
-      setSelectedAsset(null);
-      const recs = detail.recognition_sessions ?? [];
-      selectRecognition(recs.length ? recs[recs.length - 1] : null);
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function handleStartSession(scheduleId: number) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(sessionDate.trim())) {
-      setError('Format tanggal harus YYYY-MM-DD (contoh: 2026-11-20).');
+  useEffect(() => {
+    if (!selectedSessionId) {
+      setActiveSessionDetail(null);
       return;
     }
-    const lateMinutes = Math.max(0, Math.min(240, Number(lateLimitInput) || 15));
-    setBusyAction(`open-${scheduleId}`);
+    loadSessionDetail(Number(selectedSessionId));
+  }, [selectedSessionId, loadSessionDetail]);
+
+  // Real-time ticker untuk progres 5 detik & jeda cooldown
+  useEffect(() => {
+    if (!cameraActive) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setNowTs(now);
+      if (outcomeUntilRef.current > 0 && now >= outcomeUntilRef.current) {
+        outcomeUntilRef.current = 0;
+        setScanOutcome(null);
+      }
+    }, 150);
+    return () => clearInterval(timer);
+  }, [cameraActive]);
+
+  // Animasi garis pindai horizontal saat sedang mendeteksi
+  const showScanline =
+    cameraActive &&
+    Boolean(stableMatch || unknownHoldActive) &&
+    !(scanOutcome && scanOutcome.until > nowTs);
+
+  useEffect(() => {
+    if (!showScanline) {
+      scanlineAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scanlineAnim, {
+          toValue: 1,
+          duration: 1200,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: false,
+        }),
+        Animated.timing(scanlineAnim, {
+          toValue: 0,
+          duration: 1200,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: false,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [showScanline, scanlineAnim]);
+
+  // Loop pemindaian biometrik otomatis saat kamera aktif
+  useEffect(() => {
+    if (!cameraActive || !selectedSessionId) {
+      stableMatchRef.current = null;
+      missCountRef.current = 0;
+      unknownStartedAtRef.current = null;
+      outcomeUntilRef.current = 0;
+      setStableMatch(null);
+      setUnknownHoldActive(false);
+      setScanOutcome(null);
+      return;
+    }
+
+    let cancelled = false;
+    const sessionId = Number(selectedSessionId);
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const runLoop = async () => {
+      while (!cancelled) {
+        if (Date.now() < outcomeUntilRef.current) {
+          await sleep(200);
+          continue;
+        }
+
+        const captureFn = captureSnapshotRef.current;
+        if (!captureFn) {
+          await sleep(250);
+          continue;
+        }
+
+        const snap = await captureFn();
+        if (!snap || cancelled) {
+          await sleep(300);
+          continue;
+        }
+
+        try {
+          const previewRes = await uploadRecognitionPhoto(sessionId, snap.asset, { record: false });
+          if (cancelled) break;
+
+          const resList = previewRes.results || [];
+          const liveness = previewRes.liveness;
+          const matchedFaces = resList.filter(
+            (r) => r.status === 'matched' && r.candidate_student_id && r.candidate_student,
+          );
+          const primary = matchedFaces.sort(
+            (a, b) => (b.similarity_score ?? 0) - (a.similarity_score ?? 0),
+          )[0];
+
+          const finalizeScan = async (finalState: StableMatchState) => {
+            missCountRef.current = 0;
+            stableMatchRef.current = null;
+            setStableMatch(null);
+
+            if (!finalState.livenessVerified) {
+              const until = Date.now() + FAIL_COOLDOWN_MS;
+              outcomeUntilRef.current = until;
+              setScanOutcome({
+                kind: 'failed',
+                message: 'Verifikasi liveness gagal, gunakan wajah asli',
+                until,
+              });
+              setNowTs(Date.now());
+              return;
+            }
+
+            try {
+              const recordedRes = await uploadRecognitionPhoto(sessionId, snap.asset, {
+                record: true,
+                auto_record: true,
+                student_id: finalState.studentId,
+                liveness_verified: true,
+              });
+              if (cancelled) return;
+
+              const savedRecord = recordedRes.attendance_records?.[0];
+              const savedStatus = savedRecord?.status || 'Hadir';
+              const recordedAt = savedRecord?.confirmed_at
+                ? formatTimeId(savedRecord.confirmed_at)
+                : formatTimeId(new Date().toISOString());
+
+              setError(null);
+              const until = Date.now() + SUCCESS_COOLDOWN_MS;
+              outcomeUntilRef.current = until;
+              setScanOutcome({
+                kind: 'success',
+                studentName: finalState.name,
+                studentNim: finalState.nim,
+                statusLabel: savedStatus === 'present' ? 'Hadir' : normalizeAttendanceStatus(savedStatus),
+                recordedAt,
+                until,
+              });
+              setNowTs(Date.now());
+
+              await loadSessionDetail(sessionId);
+            } catch (recErr) {
+              if (cancelled) return;
+              if (recErr instanceof ApiError && recErr.status === 422) {
+                const until = Date.now() + FAIL_COOLDOWN_MS;
+                outcomeUntilRef.current = until;
+                setScanOutcome({
+                  kind: 'failed',
+                  message: recErr.message || 'Verifikasi liveness gagal, gunakan wajah asli',
+                  until,
+                });
+                setNowTs(Date.now());
+              } else {
+                throw recErr;
+              }
+            }
+          };
+
+          if (primary && primary.candidate_student_id && primary.candidate_student) {
+            missCountRef.current = 0;
+            unknownStartedAtRef.current = null;
+            setUnknownHoldActive(false);
+
+            const score = primary.similarity_score ?? 0;
+            const currentTs = Date.now();
+            const existing = stableMatchRef.current;
+
+            const votes: Record<number, FaceVoteEntry> = existing ? { ...existing.votes } : {};
+            const prevVote = votes[primary.candidate_student_id];
+            votes[primary.candidate_student_id] = {
+              studentId: primary.candidate_student_id,
+              name: primary.candidate_student.name,
+              nim: primary.candidate_student.nim,
+              count: (prevVote?.count ?? 0) + 1,
+              bestScore: Math.max(prevVote?.bestScore ?? 0, score),
+            };
+
+            const winner = Object.values(votes).sort(
+              (a, b) => b.count - a.count || b.bestScore - a.bestScore,
+            )[0];
+
+            const livenessState = evaluateLivenessStep(
+              existing?.initialLiveness ?? null,
+              existing?.livenessVerified ?? false,
+              liveness,
+            );
+
+            const updated: StableMatchState = {
+              studentId: winner.studentId,
+              name: winner.name,
+              nim: winner.nim,
+              score: winner.bestScore,
+              startedAt: existing?.startedAt ?? currentTs,
+              votes,
+              initialLiveness: livenessState.initialLiveness,
+              livenessVerified: livenessState.livenessVerified,
+            };
+            stableMatchRef.current = updated;
+            setStableMatch(updated);
+
+            if (Date.now() - updated.startedAt >= HOLD_DURATION_MS) {
+              await finalizeScan(updated);
+              if (cancelled) break;
+            }
+          } else if (stableMatchRef.current && missCountRef.current < MAX_BRIEF_MISSES) {
+            missCountRef.current += 1;
+            const existing = stableMatchRef.current;
+            const livenessState = evaluateLivenessStep(
+              existing.initialLiveness,
+              existing.livenessVerified,
+              liveness,
+            );
+            const updated: StableMatchState = {
+              ...existing,
+              initialLiveness: livenessState.initialLiveness,
+              livenessVerified: livenessState.livenessVerified,
+            };
+            stableMatchRef.current = updated;
+            setStableMatch(updated);
+
+            if (Date.now() - updated.startedAt >= HOLD_DURATION_MS) {
+              await finalizeScan(updated);
+              if (cancelled) break;
+            }
+          } else if (resList.length > 0) {
+            missCountRef.current = 0;
+            stableMatchRef.current = null;
+            setStableMatch(null);
+
+            const now = Date.now();
+            if (unknownStartedAtRef.current === null) {
+              unknownStartedAtRef.current = now;
+            }
+            setUnknownHoldActive(true);
+
+            if (now - unknownStartedAtRef.current >= UNKNOWN_FAIL_DURATION_MS) {
+              unknownStartedAtRef.current = null;
+              setUnknownHoldActive(false);
+
+              const until = Date.now() + FAIL_COOLDOWN_MS;
+              outcomeUntilRef.current = until;
+              setScanOutcome({
+                kind: 'failed',
+                message: 'Wajah tidak dikenali di database biometrik',
+                until,
+              });
+              setNowTs(Date.now());
+            }
+          } else {
+            missCountRef.current = 0;
+            stableMatchRef.current = null;
+            unknownStartedAtRef.current = null;
+            setStableMatch(null);
+            setUnknownHoldActive(false);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setError(formatError(err));
+            stableMatchRef.current = null;
+            unknownStartedAtRef.current = null;
+            setStableMatch(null);
+            setUnknownHoldActive(false);
+          }
+        }
+
+        if (!cancelled) {
+          await sleep(LOOP_DELAY_MS);
+        }
+      }
+    };
+
+    runLoop();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraActive, selectedSessionId, loadSessionDetail]);
+
+  async function handleCreateSession() {
+    if (!newScheduleId || !newDate.trim()) {
+      setError('Pilih jadwal kelas dan tanggal terlebih dahulu.');
+      return;
+    }
+    setCreatingSession(true);
     setError(null);
-    setNotice(null);
+    setSessionNotice(null);
     try {
-      const created = await createAttendanceSession(scheduleId, sessionDate.trim(), {
-        batas_terlambat_menit: lateMinutes,
+      const created = await createAttendanceSession(Number(newScheduleId), newDate.trim(), {
+        batas_terlambat_menit: Number(newLateLimit) || 15,
       });
-      await openSessionDetail(created.id);
-      setNotice(`Sesi presensi berhasil dibuka (batas terlambat ${lateMinutes} menit).`);
-      loadInitialData();
+      setOpenSessions((prev) => [created, ...prev]);
+      setSelectedSessionId(String(created.id));
+      setShowNewSession(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         try {
           const existing = await getAttendanceSessions({
-            class_schedule_id: scheduleId,
-            date: sessionDate.trim(),
+            class_schedule_id: Number(newScheduleId),
+            date: newDate.trim(),
           });
           if (existing.data.length > 0) {
-            await openSessionDetail(existing.data[0].id);
-            setNotice('Sesi untuk jadwal & tanggal ini sudah ada — membuka sesi tersebut.');
+            const match = existing.data[0];
+            setOpenSessions((prev) =>
+              prev.some((s) => s.id === match.id) ? prev : [match, ...prev],
+            );
+            setSelectedSessionId(String(match.id));
+            setShowNewSession(false);
+            setSessionNotice('Sesi untuk jadwal & tanggal ini sudah ada — sesi dipilih.');
             return;
           }
         } catch {
-          // fall through to original error
+          // fall through
         }
       }
       setError(formatError(err));
     } finally {
-      setBusyAction(null);
+      setCreatingSession(false);
     }
   }
 
-  async function handleCloseSessionAutoAlpha() {
-    if (!activeSession) return;
+  function handleCloseSession() {
+    if (!selectedSessionId) return;
     confirmAction(
       'Tutup Sesi (Auto-Alpha)',
-      'Tutup sesi presensi ini sekarang? Mahasiswa terdaftar di kelas yang belum melakukan scan akan otomatis berstatus Alpha.',
+      'Tutup sesi presensi ini? Mahasiswa terdaftar di kelas yang belum melakukan scan akan otomatis berstatus Alpha.',
       async () => {
-        setBusyAction('close');
+        setClosingSession(true);
         setError(null);
-        setNotice(null);
+        setSessionNotice(null);
         try {
-          const res = await closeAttendanceSession(activeSession.id);
-          const refreshed = await getAttendanceSession(activeSession.id);
-          setActiveSession(refreshed);
-          setNotice(
+          const res = await closeAttendanceSession(Number(selectedSessionId));
+          setSessionNotice(
             `${res.message} (Hadir: ${res.summary.hadir}, Terlambat: ${res.summary.terlambat}, Alpha: ${res.summary.alpha})`,
           );
-          loadInitialData();
+          await loadSessionDetail(Number(selectedSessionId));
+          const refreshed = await getAttendanceSessions({ status: 'open' });
+          setOpenSessions(refreshed.data);
         } catch (err) {
           setError(formatError(err));
         } finally {
-          setBusyAction(null);
+          setClosingSession(false);
         }
       },
     );
   }
 
-  async function handleChangeSessionStatus(nextStatus: SessionStatus) {
-    if (!activeSession) return;
-    setBusyAction('status');
-    setError(null);
-    try {
-      await updateAttendanceSessionStatus(activeSession.id, nextStatus);
-      const refreshed = await getAttendanceSession(activeSession.id);
-      setActiveSession(refreshed);
-      setNotice(`Status sesi diubah menjadi ${nextStatus.toUpperCase()}.`);
-      loadInitialData();
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function handlePickPhoto(source: 'camera' | 'library') {
-    setError(null);
-    setAutoResult(null);
+  async function handlePickUploadPhoto(source: 'camera' | 'library') {
+    setUploadError(null);
     const { asset, error: pickErr } = await pickImageAsset(source);
     if (pickErr) {
-      setError(pickErr);
+      setUploadError(pickErr);
       return;
     }
     if (asset) {
-      setSelectedAsset(asset);
+      setUploadAsset(asset);
+      setUploadResult(null);
+      setUploadError(null);
     }
   }
 
-  async function handleAutoRecordRecognition() {
-    if (!activeSession || !selectedAsset) return;
-    setBusyAction('recognize');
-    setError(null);
-    setNotice(null);
-    setAutoResult(null);
+  async function handleProcessUpload() {
+    if (!uploadAsset || !selectedSessionId) return;
+    setUploadProcessing(true);
+    setUploadError(null);
+    setUploadResult(null);
     try {
-      const rec = await uploadRecognitionPhoto(activeSession.id, selectedAsset, {
+      const res = await uploadRecognitionPhoto(Number(selectedSessionId), uploadAsset, {
+        record: false,
+      });
+      setUploadResult(res);
+    } catch (err) {
+      setUploadError(formatError(err));
+    } finally {
+      setUploadProcessing(false);
+    }
+  }
+
+  async function handleRecordUpload() {
+    if (!uploadAsset || !selectedSessionId) return;
+    setUploadRecording(true);
+    setUploadError(null);
+    try {
+      const res = await uploadRecognitionPhoto(Number(selectedSessionId), uploadAsset, {
         record: true,
         auto_record: true,
         liveness_verified: true,
       });
-
-      const refreshed = await getAttendanceSession(activeSession.id);
-      setActiveSession(refreshed);
-      selectRecognition(rec);
-
-      const savedRecord = rec.attendance_records?.[0];
-      if (savedRecord) {
-        const matchedStudent = savedRecord.student;
-        setAutoResult({
-          kind: 'success',
-          studentName: matchedStudent?.name || `Mahasiswa #${savedRecord.student_id}`,
-          studentNim: matchedStudent?.nim || '-',
-          statusLabel: normalizeAttendanceStatus(savedRecord.status),
-          recordedAt: formatTimeId(savedRecord.confirmed_at || new Date().toISOString()),
-        });
-        setNotice('Presensi otomatis berhasil dicatat ke sesi.');
-      } else if ((rec.attendance_records?.length ?? 0) === 0) {
-        const firstMatch = (rec.results ?? []).find((r) => r.status === 'matched' && r.candidate_student);
-        if (firstMatch?.candidate_student) {
-          setAutoResult({
-            kind: 'success',
-            studentName: firstMatch.candidate_student.name,
-            studentNim: firstMatch.candidate_student.nim,
-            statusLabel: 'Tercatat',
-            recordedAt: formatTimeId(new Date().toISOString()),
-          });
-        } else {
-          setAutoResult({
-            kind: 'failed',
-            message: 'Wajah tidak dikenali di database biometrik atau tidak ada wajah terdeteksi.',
-          });
-        }
+      setUploadResult(res);
+      if ((res.attendance_records ?? []).length === 0) {
+        setUploadError('Tidak ada kehadiran yang tercatat — coba proses ulang foto.');
       }
+      await loadSessionDetail(Number(selectedSessionId));
     } catch (err) {
-      const msg = formatError(err);
-      setAutoResult({ kind: 'failed', message: msg });
-      setError(msg);
+      setUploadError(formatError(err));
     } finally {
-      setBusyAction(null);
+      setUploadRecording(false);
     }
   }
 
-  async function handleManualRecognition() {
-    if (!activeSession || !selectedAsset) return;
-    setBusyAction('recognize');
-    setError(null);
-    setNotice(null);
-    setAutoResult(null);
-    setPollingInfo(null);
-    try {
-      const initialRec = await uploadRecognitionPhoto(activeSession.id, selectedAsset, {
-        record: true,
-        auto_record: false,
-        liveness_verified: true,
-      });
-      let finalRec = initialRec;
-      if (initialRec.status === 'queued' || initialRec.status === 'processing') {
-        setPollingInfo({ status: initialRec.status, attempt: 0, maxAttempts: 30 });
-        finalRec = await pollRecognitionUntilDone(initialRec.id, (progress, attempt, maxAttempts) => {
-          setPollingInfo({ status: progress.status, attempt, maxAttempts });
-          selectRecognition(progress);
-        });
-      }
-      setPollingInfo(null);
-      const refreshed = await getAttendanceSession(activeSession.id);
-      setActiveSession(refreshed);
-      selectRecognition(finalRec);
-      setNotice(
-        finalRec.status === 'completed'
-          ? `Pengenalan selesai (${finalRec.results?.length ?? 0} wajah terdeteksi). Silakan periksa & konfirmasi.`
-          : `Status pengenalan: ${finalRec.status}.`,
-      );
-    } catch (err) {
-      setPollingInfo(null);
-      setError(formatError(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
+  const isWebcamLive = photoMode === 'webcam' && cameraActive;
+  const sessionClosed = activeSessionDetail?.status === 'closed';
+  const hasUploadMatched = (uploadResult?.results ?? []).some(
+    (r) => r.status === 'matched' && r.candidate_student_id != null && r.candidate_student != null,
+  );
+  const isUploadRecorded = (uploadResult?.attendance_records ?? []).length > 0;
 
-  async function handleConfirmAttendance() {
-    if (!activeSession || !activeRecognition) return;
-    const confirmationList: ConfirmationItem[] = Object.values(drafts).map((d) => ({
-      recognition_result_id: d.recognition_result_id,
-      student_id: d.student_id,
-      status: d.status,
-    }));
+  const sessionDetails = activeSessionDetail?.details || [];
+  const cooldownRemainingMs = scanOutcome ? Math.max(0, scanOutcome.until - nowTs) : 0;
+  const cooldownSec = Math.ceil(cooldownRemainingMs / 1000);
 
-    if (confirmationList.length === 0) {
-      setError('Tidak ada hasil deteksi wajah untuk dikonfirmasi.');
-      return;
-    }
+  const elapsedHoldMs = stableMatch ? Math.max(0, nowTs - stableMatch.startedAt) : 0;
+  const holdSeconds = Math.min(5, Math.floor(elapsedHoldMs / 1000));
+  const holdPct = Math.min(100, (elapsedHoldMs / HOLD_DURATION_MS) * 100);
 
-    const seenStudents = new Set<number>();
-    for (const item of confirmationList) {
-      if (item.student_id !== null) {
-        if (seenStudents.has(item.student_id)) {
-          setError('Terdapat mahasiswa ganda pada hasil deteksi. Pastikan satu mahasiswa hanya dipilih satu kali dalam satu sesi.');
-          return;
-        }
-        seenStudents.add(item.student_id);
-      }
-    }
+  const unknownElapsedMs =
+    unknownHoldActive && unknownStartedAtRef.current
+      ? Math.max(0, nowTs - unknownStartedAtRef.current)
+      : 0;
+  const unknownSeconds = Math.min(5, Math.floor(unknownElapsedMs / 1000));
 
-    setBusyAction('confirm');
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await confirmRecognition(activeRecognition.id, confirmationList);
-      const refreshed = await getAttendanceSession(activeSession.id);
-      setActiveSession(refreshed);
-      setNotice(`${res.message} (${res.attendance_records.length} data kehadiran tersimpan).`);
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
+  const scanlineTop = scanlineAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['12%', '84%'],
+  });
 
-  function updateDraftStudent(resultId: number, student: Student | null) {
-    if (student) {
-      const duplicateEntry = Object.values(drafts).find(
-        (d) => d.recognition_result_id !== resultId && d.student_id === student.id,
-      );
-      if (duplicateEntry) {
-        setError(`Mahasiswa ${student.name} sudah dipilih pada wajah lain dalam sesi ini.`);
-        return;
-      }
-    }
-    setDrafts((prev) => {
-      const current = prev[resultId];
-      if (!current) return prev;
-      return {
-        ...prev,
-        [resultId]: {
-          ...current,
-          student_id: student ? student.id : null,
-          student_label: student ? `${student.nim} · ${student.name}` : 'Tidak Dikenali (Unknown)',
-          status: student ? (current.status === 'unknown' ? 'present' : current.status) : 'unknown',
-        },
-      };
-    });
-  }
+  const biometricOverlay = (
+    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+      {/* 4 Sudut bingkai Indigo / Sky */}
+      <View style={[styles.corner, styles.cornerTL]} />
+      <View style={[styles.corner, styles.cornerTR]} />
+      <View style={[styles.corner, styles.cornerBL]} />
+      <View style={[styles.corner, styles.cornerBR]} />
 
-  function updateDraftStatus(resultId: number, status: AttendanceStatus) {
-    setDrafts((prev) => {
-      const current = prev[resultId];
-      if (!current) return prev;
-      return {
-        ...prev,
-        [resultId]: { ...current, status },
-      };
-    });
-  }
+      {/* Animasi garis pindai horizontal */}
+      {showScanline ? (
+        <Animated.View style={[styles.scanline, { top: scanlineTop }]} />
+      ) : null}
 
-  // --- Detail View ---
-  if (activeSession) {
-    const course = activeSession.schedule?.kelas?.course;
-    const kelas = activeSession.schedule?.kelas;
-    const recSessions = activeSession.recognition_sessions ?? [];
-    const results = activeRecognition?.results ?? [];
-    const details = activeSession.details ?? [];
-    const isSessionOpen = isSessionOpenStatus(activeSession.status);
-
-    return (
-      <ScrollView
-        contentContainerStyle={styles.scroll}
-        refreshControl={
-          <RefreshControl
-            refreshing={busyAction === 'load-session'}
-            onRefresh={() => openSessionDetail(activeSession.id)}
-          />
-        }
-      >
-        <Pressable onPress={() => setActiveSession(null)} style={styles.backBtn}>
-          <Text style={styles.backBtnText}>← Kembali ke Jadwal &amp; Daftar Sesi</Text>
-        </Pressable>
-
-        <Banner message={error} tone="error" onDismiss={() => setError(null)} />
-        <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
-
-        {/* Session Header */}
-        <Card>
-          <View style={styles.rowBetween}>
-            <Text style={styles.courseCode}>
-              #{activeSession.id} • {course?.code ?? 'MK'}
-            </Text>
-            <StatusBadge status={activeSession.status} />
+      {/* Pill status ringan */}
+      <View style={styles.overlayTopPillWrap}>
+        {!selectedSessionId ? (
+          <View style={[styles.overlayPill, styles.overlayPillWarn]}>
+            <Text style={styles.overlayPillTextWarn}>Pilih sesi presensi dahulu</Text>
           </View>
-          <Text style={styles.cardTitle}>{course?.name ?? 'Mata Kuliah'}</Text>
-          <Text style={styles.metaText}>
-            Kelas {kelas?.name ?? '-'} · {activeSession.schedule?.day ?? '-'}{' '}
-            {activeSession.schedule?.start_time?.slice(0, 5)}–
-            {activeSession.schedule?.end_time?.slice(0, 5)}
-            {activeSession.schedule?.room ? ` · ${activeSession.schedule.room}` : ''}
-          </Text>
-          <Text style={styles.metaText}>
-            Tanggal: {formatDateOnly(activeSession.date)} · Batas terlambat:{' '}
-            {activeSession.batas_terlambat_menit ?? 15} menit
-          </Text>
-
-          <View style={styles.statusActions}>
-            {!isSessionOpen ? (
-              <ActionButton
-                title="Buka Kembali"
-                variant="outline"
-                loading={busyAction === 'status'}
-                onPress={() => handleChangeSessionStatus('open')}
-                style={styles.flexBtn}
-              />
-            ) : (
-              <>
-                <ActionButton
-                  title="Tutup Sesi (Auto-Alpha)"
-                  variant="danger"
-                  loading={busyAction === 'close'}
-                  onPress={handleCloseSessionAutoAlpha}
-                  style={styles.flexBtn}
-                />
-                <ActionButton
-                  title="Batalkan"
-                  variant="outline"
-                  loading={busyAction === 'status'}
-                  onPress={() => handleChangeSessionStatus('cancelled')}
-                  style={styles.smallCancelBtn}
-                />
-              </>
-            )}
-          </View>
-        </Card>
-
-        {/* Camera / Photo Scan */}
-        <SectionTitle
-          title="Kamera Presensi Biometrik"
-          subtitle="Pilih mode Auto-Record (seperti web) atau Validasi Manual oleh dosen"
-        />
-        <Card>
-          {!isSessionOpen ? (
-            <Text style={styles.mutedInfo}>
-              Sesi berstatus {activeSession.status.toUpperCase()}. Buka kembali sesi untuk memindai wajah.
+        ) : scanOutcome?.kind === 'success' && cooldownRemainingMs > 0 ? (
+          <View style={[styles.overlayPill, styles.overlayPillSuccess]}>
+            <Text style={styles.overlayPillTextLight} numberOfLines={1}>
+              ✓ {scanOutcome.studentName} • {scanOutcome.statusLabel}
             </Text>
-          ) : (
-            <>
-              <View style={styles.scanModeRow}>
-                <Pressable
-                  onPress={() => setScanMode('auto')}
-                  style={[styles.scanModeBtn, scanMode === 'auto' && styles.scanModeBtnActive]}
-                >
-                  <Text
-                    style={[
-                      styles.scanModeText,
-                      scanMode === 'auto' && styles.scanModeTextActive,
-                    ]}
-                  >
-                    Scan Otomatis (Auto-Record)
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => setScanMode('manual')}
-                  style={[styles.scanModeBtn, scanMode === 'manual' && styles.scanModeBtnActive]}
-                >
-                  <Text
-                    style={[
-                      styles.scanModeText,
-                      scanMode === 'manual' && styles.scanModeTextActive,
-                    ]}
-                  >
-                    Validasi Manual
-                  </Text>
-                </Pressable>
-              </View>
+          </View>
+        ) : scanOutcome?.kind === 'failed' && cooldownRemainingMs > 0 ? (
+          <View style={[styles.overlayPill, styles.overlayPillDanger]}>
+            <Text style={styles.overlayPillTextLight}>✕ Scan Gagal</Text>
+          </View>
+        ) : stableMatch ? (
+          <View style={[styles.overlayPill, styles.overlayPillPrimary]}>
+            <Text style={styles.overlayPillTextPrimary}>Memindai • {holdSeconds}/5d</Text>
+          </View>
+        ) : (
+          <View style={[styles.overlayPill, styles.overlayPillIdle]}>
+            <View style={styles.emeraldDot} />
+            <Text style={styles.overlayPillTextIdle}>Biometric Scanner Siaga</Text>
+          </View>
+        )}
+      </View>
 
-              <View style={styles.photoBtnRow}>
-                <ActionButton
-                  title="Ambil Kamera"
-                  variant="outline"
-                  onPress={() => handlePickPhoto('camera')}
-                  style={styles.flexBtn}
-                />
-                <ActionButton
-                  title="Pilih Galeri"
-                  variant="outline"
-                  onPress={() => handlePickPhoto('library')}
-                  style={styles.flexBtn}
-                />
-              </View>
+      {/* Progres badge di kanan bawah saat mendeteksi 5 detik */}
+      {stableMatch && !cooldownRemainingMs ? (
+        <View style={styles.overlayProgressBadge}>
+          <View style={styles.overlaySecCircle}>
+            <Text style={styles.overlaySecText}>{holdSeconds}s</Text>
+          </View>
+          <View style={styles.overlayMatchInfo}>
+            <Text style={styles.overlayMatchName} numberOfLines={1}>
+              {stableMatch.name}
+            </Text>
+            <Text style={styles.overlayMatchScore}>
+              {Math.round(stableMatch.score * 100)}% cocok
+            </Text>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
 
-              {selectedAsset ? (
-                <View style={styles.previewWrap}>
-                  <Image
-                    source={{ uri: selectedAsset.uri }}
-                    style={styles.previewImg}
-                    resizeMode="cover"
-                  />
-                  <ActionButton
-                    title={
-                      scanMode === 'auto'
-                        ? 'Scan & Catat Otomatis (Hadir/Telat)'
-                        : 'Proses Deteksi Wajah (Validasi Manual)'
-                    }
-                    loading={busyAction === 'recognize'}
-                    onPress={
-                      scanMode === 'auto' ? handleAutoRecordRecognition : handleManualRecognition
-                    }
-                    style={styles.processBtn}
-                  />
-                  {pollingInfo ? (
-                    <View style={styles.pollingBox}>
-                      <ActivityIndicator size="small" color={COLORS.primary} />
-                      <Text style={styles.pollingText}>
-                        Memproses YOLOv11 &amp; ArcFace ({pollingInfo.status.toUpperCase()}) · Polling{' '}
-                        {pollingInfo.attempt}/{pollingInfo.maxAttempts}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-              ) : (
-                <Text style={styles.mutedInfo}>
-                  {scanMode === 'auto'
-                    ? 'Ambil foto wajah mahasiswa; sistem otomatis menentukan Hadir atau Terlambat sesuai batas waktu sesi.'
-                    : 'Ambil foto suasana kelas untuk dideteksi AI, lalu koreksi manual sebelum konfirmasi.'}
-                </Text>
-              )}
-
-              {/* Auto-Record Outcome Card */}
-              {autoResult ? (
-                autoResult.kind === 'success' ? (
-                  <View style={styles.outcomeSuccess}>
-                    <StatusBadge status={autoResult.statusLabel} label="SCAN BERHASIL" />
-                    <Text style={styles.outcomeName}>{autoResult.studentName}</Text>
-                    <Text style={styles.outcomeMeta}>
-                      NPM: {autoResult.studentNim} • Status: {autoResult.statusLabel} •{' '}
-                      {autoResult.recordedAt}
-                    </Text>
-                  </View>
-                ) : (
-                  <View style={styles.outcomeFail}>
-                    <StatusBadge status="failed" label="SCAN GAGAL" />
-                    <Text style={styles.outcomeFailText}>{autoResult.message}</Text>
-                  </View>
-                )
-              ) : null}
-            </>
-          )}
-        </Card>
-
-        {/* Manual Verification Section (shown in manual mode or when results exist) */}
-        {scanMode === 'manual' && recSessions.length > 0 ? (
-          <>
-            <SectionTitle
-              title="Hasil Deteksi & Validasi Dosen"
-              subtitle="Periksa skor kemiripan, koreksi nama bila perlu, lalu konfirmasi kehadiran"
-            />
-
-            {recSessions.length > 1 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.recTabs}>
-                {recSessions.map((rs, idx) => {
-                  const selected = activeRecognition?.id === rs.id;
-                  return (
-                    <Pressable
-                      key={rs.id}
-                      onPress={() => selectRecognition(rs)}
-                      style={[styles.recTab, selected && styles.recTabActive]}
-                    >
-                      <Text style={[styles.recTabText, selected && styles.recTabTextActive]}>
-                        Scan #{idx + 1} ({rs.results?.length ?? 0})
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            ) : null}
-
-            {activeRecognition ? (
-              <Card>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.auditText}>
-                    Model: {activeRecognition.model_version ?? '-'} ·{' '}
-                    {activeRecognition.processing_time_ms ?? 0} ms
-                  </Text>
-                  <StatusBadge status={activeRecognition.status} />
-                </View>
-
-                <View style={styles.cautionBox}>
-                  <Text style={styles.cautionText}>
-                    Alat bantu presensi: wajah unknown atau skor rendah wajib diperiksa manual oleh dosen sebelum dikonfirmasi.
-                  </Text>
-                </View>
-
-                {results.length === 0 ? (
-                  <Text style={styles.mutedInfo}>Belum ada wajah terdeteksi pada scan ini.</Text>
-                ) : (
-                  results.map((res, index) => {
-                    const draft = drafts[res.id];
-                    const scorePct =
-                      res.similarity_score !== null ? Math.round(res.similarity_score * 100) : 0;
-                    const smallFace = isSmallFaceBbox(res.bbox);
-                    const hasQualityIssue =
-                      (res.quality_flag && res.quality_flag !== 'clear') || smallFace;
-                    const needsManualCheck = res.status === 'unknown' || hasQualityIssue;
-
-                    return (
-                      <View
-                        key={res.id}
-                        style={[styles.faceBox, needsManualCheck && styles.faceBoxWarning]}
-                      >
-                        <View style={styles.rowBetween}>
-                          <Text style={styles.faceTitle}>Wajah #{index + 1}</Text>
-                          <View style={styles.scoreRow}>
-                            <Text style={styles.scoreText}>Skor {scorePct}%</Text>
-                            <StatusBadge status={res.status} />
-                            {res.quality_flag && res.quality_flag !== 'clear' ? (
-                              <StatusBadge status={res.quality_flag} />
-                            ) : smallFace ? (
-                              <StatusBadge status="too_small" />
-                            ) : null}
-                          </View>
-                        </View>
-
-                        {needsManualCheck ? (
-                          <Text style={styles.qualityNoteText}>
-                            Peringatan:{' '}
-                            {res.quality_note ||
-                              (res.status === 'unknown'
-                                ? 'Wajah tidak dikenali (unknown).'
-                                : 'Kualitas wajah kurang optimal.')}{' '}
-                            Harap periksa manual.
-                          </Text>
-                        ) : null}
-
-                        <Pressable
-                          onPress={() => setPickerResultId(res.id)}
-                          style={styles.studentSelector}
-                        >
-                          <View style={styles.flex1}>
-                            <Text style={styles.selectorLabel}>
-                              Identitas Mahasiswa (Ketuk untuk koreksi)
-                            </Text>
-                            <Text
-                              style={[
-                                styles.selectorValue,
-                                !draft?.student_id && { color: COLORS.warning },
-                              ]}
-                            >
-                              {draft?.student_label ?? 'Pilih mahasiswa...'}
-                            </Text>
-                          </View>
-                          <Text style={styles.changeLink}>Ubah</Text>
-                        </Pressable>
-
-                        <View style={styles.pillRow}>
-                          {ATTENDANCE_STATUS_OPTIONS.map((opt) => {
-                            const selected = draft?.status === opt.value;
-                            return (
-                              <Pressable
-                                key={opt.value}
-                                onPress={() => updateDraftStatus(res.id, opt.value)}
-                                style={[styles.statusPill, selected && styles.statusPillActive]}
-                              >
-                                <Text
-                                  style={[
-                                    styles.statusPillText,
-                                    selected && styles.statusPillTextActive,
-                                  ]}
-                                >
-                                  {opt.label}
-                                </Text>
-                              </Pressable>
-                            );
-                          })}
-                        </View>
-                      </View>
-                    );
-                  })
-                )}
-
-                {results.length > 0 ? (
-                  <ActionButton
-                    title="Konfirmasi Presensi"
-                    loading={busyAction === 'confirm'}
-                    onPress={handleConfirmAttendance}
-                    style={styles.confirmBtn}
-                  />
-                ) : null}
-              </Card>
-            ) : null}
-          </>
-        ) : null}
-
-        {/* Confirmed Attendance Records */}
-        <SectionTitle
-          title={`Daftar Kehadiran Sesi (${details.length})`}
-          subtitle="Daftar mahasiswa yang tercatat pada sesi ini"
-        />
-        <Card>
-          {details.length === 0 ? (
-            <Text style={styles.mutedInfo}>Belum ada mahasiswa yang tercatat pada sesi ini.</Text>
-          ) : (
-            details.map((item) => {
-              const normalized = normalizeAttendanceStatus(item.status);
-              return (
-                <View key={item.id} style={styles.detailRow}>
-                  <View style={styles.flex1}>
-                    <Text style={styles.detailName}>
-                      {item.student?.name ?? `Mahasiswa #${item.student_id}`}
-                    </Text>
-                    <Text style={styles.detailSub}>
-                      NPM: {item.student?.nim ?? '-'}
-                      {item.confirmed_at ? ` · ${formatTimeId(item.confirmed_at)}` : ''}
-                    </Text>
-                  </View>
-                  <StatusBadge status={normalized} label={normalized.toUpperCase()} />
-                </View>
-              );
-            })
-          )}
-        </Card>
-
-        <StudentPickerModal
-          visible={pickerResultId !== null}
-          students={students}
-          selectedStudentId={pickerResultId !== null ? drafts[pickerResultId]?.student_id ?? null : null}
-          usedByOtherFaces={(() => {
-            const map: Record<number, string> = {};
-            results.forEach((r, idx) => {
-              if (r.id === pickerResultId) return;
-              const d = drafts[r.id];
-              if (d?.student_id) {
-                map[d.student_id] = `Sudah dipilih di Wajah #${idx + 1}`;
-              }
-            });
-            return map;
-          })()}
-          onSelect={(student) => {
-            if (pickerResultId !== null) {
-              updateDraftStudent(pickerResultId, student);
-            }
-          }}
-          onClose={() => setPickerResultId(null)}
-        />
-      </ScrollView>
-    );
-  }
-
-  // --- Schedule & Session Picker View ---
   return (
     <ScrollView
       contentContainerStyle={styles.scroll}
@@ -836,359 +694,744 @@ export function AttendanceScreen() {
           onRefresh={() => {
             setRefreshing(true);
             loadInitialData();
+            if (selectedSessionId) loadSessionDetail(Number(selectedSessionId));
           }}
         />
       }
     >
-      <Banner message={error} tone="error" onDismiss={() => setError(null)} />
-      <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
+      {/* Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.flex1}>
+          <Text style={styles.pageTitle}>Kamera Presensi Biometrik</Text>
+          <Text style={styles.pageSub}>
+            Deteksi wajah otomatis 5 detik — status Hadir atau Terlambat dicatat langsung ke sesi
+          </Text>
+        </View>
+      </View>
 
+      {selectedSessionId && isSessionOpenStatus(activeSessionDetail?.status ?? 'open') ? (
+        <ActionButton
+          title="Tutup Sesi (Auto-Alpha)"
+          variant="danger"
+          loading={closingSession}
+          onPress={handleCloseSession}
+          style={styles.closeSessionBtn}
+        />
+      ) : null}
+
+      {/* Pilihan Sesi Presensi Aktif */}
       <Card>
-        <View style={styles.dateLimitRow}>
-          <View style={styles.flex1}>
-            <Text style={styles.inputLabel}>Tanggal Sesi (YYYY-MM-DD)</Text>
-            <TextInput
-              value={sessionDate}
-              onChangeText={setSessionDate}
-              placeholder="2026-11-20"
-              style={styles.dateInput}
-            />
-          </View>
-          <View style={styles.lateInputBox}>
-            <Text style={styles.inputLabel}>Batas Telat (mnt)</Text>
-            <TextInput
-              value={lateLimitInput}
-              onChangeText={setLateLimitInput}
-              keyboardType="numeric"
-              placeholder="15"
-              style={styles.dateInput}
-            />
-          </View>
+        <View style={styles.rowBetween}>
+          <Text style={styles.cardHeading}>Sesi Presensi Aktif (Open / Active)</Text>
+          <Pressable
+            onPress={() => setShowNewSession((v) => !v)}
+            style={styles.newSessionToggleBtn}
+          >
+            <Text style={styles.newSessionToggleText}>
+              {showNewSession ? 'Tutup Form' : '+ Buka Sesi Baru'}
+            </Text>
+          </Pressable>
         </View>
 
-        {courses.length > 0 ? (
-          <>
-            <Text style={[styles.inputLabel, { marginTop: 10 }]}>Filter Mata Kuliah</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-              <Pressable
-                onPress={() => {
-                  setSelectedCourseId(null);
-                  setSelectedClassId(null);
-                }}
-                style={[styles.filterChip, selectedCourseId === null && styles.filterChipActive]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    selectedCourseId === null && styles.filterChipTextActive,
-                  ]}
+        {openSessions.length === 0 ? (
+          <Text style={styles.mutedInfo}>
+            Belum ada sesi presensi aktif. Klik &quot;+ Buka Sesi Baru&quot; untuk membuka sesi.
+          </Text>
+        ) : (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.chipScroll}
+          >
+            {openSessions.map((s) => {
+              const selected = selectedSessionId === String(s.id);
+              return (
+                <Pressable
+                  key={s.id}
+                  onPress={() => setSelectedSessionId(String(s.id))}
+                  style={[styles.sessionChip, selected && styles.sessionChipActive]}
                 >
-                  Semua MK
-                </Text>
-              </Pressable>
-              {courses.map((c) => {
-                const active = selectedCourseId === c.id;
+                  <Text style={[styles.chipTitle, selected && styles.chipTextActive]}>
+                    #{s.id} • {formatDateOnly(s.date)}
+                  </Text>
+                  <Text style={[styles.chipSub, selected && styles.chipTextActive]}>
+                    {s.schedule?.kelas?.course?.name || 'Matkul'} ({s.schedule?.kelas?.name || 'Kelas'})
+                  </Text>
+                  <Text style={[styles.chipSub, selected && styles.chipTextActive]}>
+                    Batas telat {s.batas_terlambat_menit ?? 15} menit
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+
+        {showNewSession ? (
+          <View style={styles.newSessionBox}>
+            <Text style={styles.fieldLabel}>Jadwal Kelas</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+              {schedules.map((sch) => {
+                const selected = newScheduleId === String(sch.id);
                 return (
                   <Pressable
-                    key={c.id}
-                    onPress={() => {
-                      setSelectedCourseId(c.id);
-                      setSelectedClassId(null);
-                    }}
-                    style={[styles.filterChip, active && styles.filterChipActive]}
+                    key={sch.id}
+                    onPress={() => setNewScheduleId(String(sch.id))}
+                    style={[styles.filterPill, selected && styles.filterPillActive]}
                   >
-                    <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                      {c.code} · {c.name}
+                    <Text style={[styles.filterPillText, selected && styles.filterPillTextActive]}>
+                      {sch.kelas?.course?.code} - {sch.kelas?.name} ({sch.day}{' '}
+                      {sch.start_time.slice(0, 5)})
                     </Text>
                   </Pressable>
                 );
               })}
             </ScrollView>
-          </>
-        ) : null}
 
-        {classes.length > 0 ? (
-          <>
-            <Text style={[styles.inputLabel, { marginTop: 8 }]}>Filter Kelas</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-              <Pressable
-                onPress={() => setSelectedClassId(null)}
-                style={[styles.filterChip, selectedClassId === null && styles.filterChipActive]}
-              >
-                <Text
-                  style={[
-                    styles.filterChipText,
-                    selectedClassId === null && styles.filterChipTextActive,
-                  ]}
-                >
-                  Semua Kelas
-                </Text>
-              </Pressable>
-              {classes
-                .filter((k) => selectedCourseId === null || k.course_id === selectedCourseId)
-                .map((k) => {
-                  const active = selectedClassId === k.id;
-                  return (
-                    <Pressable
-                      key={k.id}
-                      onPress={() => setSelectedClassId(k.id)}
-                      style={[styles.filterChip, active && styles.filterChipActive]}
-                    >
-                      <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
-                        {k.name} ({k.course?.code ?? ''})
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-            </ScrollView>
-          </>
+            <View style={styles.formRow}>
+              <View style={styles.flex1}>
+                <Text style={styles.fieldLabel}>Tanggal</Text>
+                <TextInput
+                  value={newDate}
+                  onChangeText={setNewDate}
+                  placeholder="YYYY-MM-DD"
+                  style={styles.input}
+                />
+              </View>
+              <View style={styles.lateCol}>
+                <Text style={styles.fieldLabel}>Batas Telat (mnt)</Text>
+                <TextInput
+                  value={newLateLimit}
+                  onChangeText={setNewLateLimit}
+                  keyboardType="numeric"
+                  placeholder="15"
+                  style={styles.input}
+                />
+              </View>
+            </View>
+
+            <ActionButton
+              title="Buat & Pilih Sesi"
+              loading={creatingSession}
+              disabled={!newScheduleId}
+              onPress={handleCreateSession}
+              style={styles.createBtn}
+            />
+          </View>
         ) : null}
       </Card>
 
-      <SectionTitle
-        title="Jadwal Kelas Tersedia"
-        subtitle="Pilih jadwal untuk membuka sesi presensi baru"
-      />
-      {loadingList ? (
-        <ActivityIndicator size="large" color={COLORS.primary} style={styles.loader} />
-      ) : (() => {
-        const filteredSchedules = schedules.filter((sched) => {
-          if (selectedClassId !== null && sched.class_id !== selectedClassId) return false;
-          if (selectedCourseId !== null && sched.kelas?.course_id !== selectedCourseId) return false;
-          return true;
-        });
+      <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+      <Banner message={sessionNotice} tone="success" onDismiss={() => setSessionNotice(null)} />
 
-        if (filteredSchedules.length === 0) {
-          return (
-            <Card>
-              <Text style={styles.mutedInfo}>Tidak ada jadwal kelas yang cocok dengan filter.</Text>
-            </Card>
-          );
-        }
+      {/* Panel Kamera / Upload */}
+      <Card>
+        <View style={styles.cameraHeader}>
+          <Text style={styles.cardHeading}>
+            {photoMode === 'webcam' ? 'Biometric Camera Feed' : 'Upload Foto Recognition'}
+          </Text>
+          <View style={styles.modeSwitcher}>
+            <Pressable
+              onPress={() => setPhotoMode('webcam')}
+              style={[styles.modeBtn, photoMode === 'webcam' && styles.modeBtnActive]}
+            >
+              <Text style={[styles.modeBtnText, photoMode === 'webcam' && styles.modeBtnTextActive]}>
+                Kamera
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setCameraActive(false);
+                setPhotoMode('upload');
+              }}
+              style={[styles.modeBtn, photoMode === 'upload' && styles.modeBtnActive]}
+            >
+              <Text style={[styles.modeBtnText, photoMode === 'upload' && styles.modeBtnTextActive]}>
+                Upload Foto
+              </Text>
+            </Pressable>
+          </View>
+        </View>
 
-        return filteredSchedules.map((sched) => (
-          <Card key={sched.id}>
-            <View style={styles.rowBetween}>
-              <Text style={styles.courseCode}>{sched.kelas?.course?.code ?? 'MK'}</Text>
-              <Text style={styles.roomBadge}>
-                {sched.day} · {sched.start_time.slice(0, 5)}–{sched.end_time.slice(0, 5)}
+        {photoMode === 'webcam' ? (
+          <View style={styles.webcamSection}>
+            <View style={styles.webcamStatusRow}>
+              <StatusBadge
+                status={cameraActive ? 'izin' : 'closed'}
+                label={cameraActive ? 'PEMINDAIAN OTOMATIS AKTIF' : 'KAMERA NONAKTIF'}
+              />
+            </View>
+
+            <LiveCameraCapture
+              showCaptureButton={false}
+              onActiveChange={setCameraActive}
+              captureSnapshotRef={captureSnapshotRef}
+              overlay={biometricOverlay}
+            />
+          </View>
+        ) : (
+          <View style={styles.uploadSection}>
+            <View style={styles.uploadPickRow}>
+              <ActionButton
+                title="Pilih dari Galeri"
+                variant="outline"
+                onPress={() => handlePickUploadPhoto('library')}
+                style={styles.flex1}
+              />
+              <ActionButton
+                title="Ambil Foto"
+                variant="outline"
+                onPress={() => handlePickUploadPhoto('camera')}
+                style={styles.flex1}
+              />
+            </View>
+
+            {uploadAsset ? (
+              <View style={styles.uploadPreviewBox}>
+                <Image
+                  source={{ uri: uploadAsset.uri }}
+                  style={styles.uploadPreviewImg}
+                  resizeMode="contain"
+                />
+              </View>
+            ) : (
+              <Text style={styles.mutedInfo}>
+                Pilih foto (JPG / PNG) dari galeri atau kamera untuk mengenali wajah secara manual.
+              </Text>
+            )}
+
+            <ActionButton
+              title="Proses & Kenali Wajah"
+              loading={uploadProcessing}
+              disabled={!uploadAsset || !selectedSessionId || uploadProcessing || sessionClosed}
+              onPress={handleProcessUpload}
+            />
+
+            <Banner message={uploadError} tone="error" onDismiss={() => setUploadError(null)} />
+
+            {uploadResult ? (
+              <View style={styles.uploadResultBox}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.uploadResultTitle}>
+                    Hasil Pengenalan ({(uploadResult.results ?? []).length} wajah)
+                  </Text>
+                  <Text style={styles.uploadResultMeta}>
+                    {uploadResult.model_version || '—'} • {uploadResult.processing_time_ms ?? 0} ms
+                  </Text>
+                </View>
+
+                {uploadResult.error_message ? (
+                  <Banner message={uploadResult.error_message} tone="warning" />
+                ) : null}
+
+                {(uploadResult.results ?? []).length === 0 && !uploadResult.error_message ? (
+                  <Text style={styles.mutedInfo}>Tidak ada wajah terdeteksi pada foto.</Text>
+                ) : null}
+
+                {(uploadResult.results ?? []).length > 0 ? (
+                  <View style={styles.uploadFacesList}>
+                    {uploadResult.results!.map((r) => {
+                      const matched =
+                        r.status === 'matched' &&
+                        r.candidate_student_id != null &&
+                        r.candidate_student != null;
+                      return (
+                        <View key={r.id} style={styles.uploadFaceRow}>
+                          <View style={styles.flex1}>
+                            {matched ? (
+                              <>
+                                <Text style={styles.detailName}>{r.candidate_student!.name}</Text>
+                                <Text style={styles.detailSub}>{r.candidate_student!.nim}</Text>
+                              </>
+                            ) : (
+                              <Text style={styles.unknownFaceLabel}>Wajah tidak dikenali</Text>
+                            )}
+                          </View>
+                          <StatusBadge
+                            status={matched ? 'active' : 'closed'}
+                            label={
+                              matched
+                                ? `${Math.round((r.similarity_score ?? 0) * 100)}% COCOK`
+                                : r.similarity_score != null
+                                  ? `${Math.round(r.similarity_score * 100)}%`
+                                  : '—'
+                            }
+                          />
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                {hasUploadMatched && !isUploadRecorded ? (
+                  <ActionButton
+                    title="Catat Kehadiran"
+                    loading={uploadRecording}
+                    disabled={uploadRecording}
+                    onPress={handleRecordUpload}
+                    style={styles.recordBtn}
+                  />
+                ) : null}
+
+                {isUploadRecorded ? (
+                  <View style={styles.recordedBox}>
+                    <Text style={styles.recordedTitle}>✓ Kehadiran tercatat:</Text>
+                    {(uploadResult.attendance_records ?? []).map((d) => {
+                      const matchedCandidate = uploadResult.results?.find(
+                        (r) => r.candidate_student_id === d.student_id,
+                      )?.candidate_student;
+                      const studentInfo = d.student ?? matchedCandidate;
+                      const statusLabel = normalizeAttendanceStatus(d.status);
+                      return (
+                        <View key={d.id} style={styles.recordedRow}>
+                          <Text style={styles.recordedStudent} numberOfLines={1}>
+                            {studentInfo?.name || `Student #${d.student_id}`}
+                            {studentInfo?.nim ? ` (${studentInfo.nim})` : ''}
+                          </Text>
+                          <StatusBadge status={statusLabel} label={statusLabel.toUpperCase()} />
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        )}
+      </Card>
+
+      {/* Kartu Status AI Real-Time */}
+      <Card>
+        <View style={styles.cameraHeader}>
+          <Text style={styles.cardHeading}>Status AI Real-Time</Text>
+          <StatusBadge
+            status={isWebcamLive ? 'active' : photoMode === 'upload' ? 'primary' : 'closed'}
+            label={isWebcamLive ? 'LIVE' : photoMode === 'upload' ? 'UPLOAD' : 'STANDBY'}
+          />
+        </View>
+
+        <View style={styles.statusBody}>
+          {photoMode === 'upload' ? (
+            <View style={styles.centerState}>
+              <Text style={styles.stateTitle}>Mode Upload Foto</Text>
+              <Text style={styles.stateDesc}>
+                Pilih foto di panel atas, lalu ketuk Proses &amp; Kenali Wajah untuk melihat hasil pengenalan.
               </Text>
             </View>
-            <Text style={styles.cardTitle}>{sched.kelas?.course?.name ?? 'Mata Kuliah'}</Text>
-            <Text style={styles.metaText}>
-              Kelas {sched.kelas?.name ?? '-'} · Ruang {sched.room ?? '-'}
-            </Text>
-            <ActionButton
-              title="Buka Sesi Presensi"
-              loading={busyAction === `open-${sched.id}`}
-              onPress={() => handleStartSession(sched.id)}
-              style={styles.openSessionBtn}
-            />
-          </Card>
-        ));
-      })()}
-
-      <SectionTitle
-        title="Riwayat Sesi Presensi"
-        subtitle="Ketuk sesi untuk lanjut scan wajah atau lihat daftar kehadiran"
-      />
-      {recentSessions.length === 0 ? (
-        <Card>
-          <Text style={styles.mutedInfo}>Belum ada sesi presensi yang tercatat.</Text>
-        </Card>
-      ) : (
-        recentSessions.map((sess) => (
-          <Pressable key={sess.id} onPress={() => openSessionDetail(sess.id)}>
-            <Card>
-              <View style={styles.rowBetween}>
-                <Text style={styles.courseCode}>
-                  #{sess.id} • {sess.schedule?.kelas?.course?.code ?? 'MK'} ·{' '}
-                  {sess.schedule?.kelas?.name ?? '-'}
-                </Text>
-                <StatusBadge status={sess.status} />
+          ) : !isWebcamLive ? (
+            <View style={styles.centerState}>
+              <Text style={styles.stateTitle}>Siap Memindai</Text>
+              <Text style={styles.stateDesc}>
+                Ketuk Nyalakan Kamera untuk memulai presensi biometrik 5 detik secara otomatis.
+              </Text>
+            </View>
+          ) : !selectedSessionId ? (
+            <View style={styles.centerState}>
+              <Text style={[styles.stateTitle, { color: COLORS.warning }]}>Sesi Belum Dipilih</Text>
+              <Text style={styles.stateDesc}>
+                Pilih atau buka sesi presensi terlebih dahulu.
+              </Text>
+            </View>
+          ) : scanOutcome?.kind === 'success' && cooldownRemainingMs > 0 ? (
+            <View style={styles.outcomeSuccessBox}>
+              <StatusBadge status={scanOutcome.statusLabel} label="SCAN BERHASIL" />
+              <Text style={styles.outcomeName}>{scanOutcome.studentName}</Text>
+              <Text style={styles.outcomeNim}>{scanOutcome.studentNim}</Text>
+              <View style={styles.outcomeMetaRow}>
+                <Text style={styles.outcomeTime}>{scanOutcome.recordedAt}</Text>
+                <StatusBadge status={scanOutcome.statusLabel} label={scanOutcome.statusLabel} />
               </View>
-              <Text style={styles.cardTitle}>
-                {sess.schedule?.kelas?.course?.name ?? 'Sesi Presensi'}
+              <Text style={styles.outcomeCooldownSuccess}>
+                Siap memindai berikutnya dalam {cooldownSec} detik...
               </Text>
-              <Text style={styles.metaText}>
-                Tanggal: {formatDateOnly(sess.date)} · Batas telat {sess.batas_terlambat_menit ?? 15} mnt
+            </View>
+          ) : scanOutcome?.kind === 'failed' && cooldownRemainingMs > 0 ? (
+            <View style={styles.outcomeFailBox}>
+              <StatusBadge status="failed" label="SCAN GAGAL" />
+              <Text style={styles.outcomeFailMsg}>Scan Gagal — {scanOutcome.message}</Text>
+              <Text style={styles.outcomeCooldownFail}>
+                Kembali memindai dalam {cooldownSec} detik...
               </Text>
-            </Card>
-          </Pressable>
-        ))
-      )}
+            </View>
+          ) : stableMatch ? (
+            <View style={styles.scanningBox}>
+              <Text style={styles.scanningKicker}>MEMINDAI IDENTITAS • {holdSeconds}/5s</Text>
+              <View style={styles.progressTrack}>
+                <View style={[styles.progressFill, { width: `${holdPct}%` }]} />
+              </View>
+              <Text style={styles.outcomeName}>{stableMatch.name}</Text>
+              <Text style={styles.outcomeNim}>
+                {stableMatch.nim} • Kemiripan {Math.round(stableMatch.score * 100)}%
+              </Text>
+              {stableMatch.livenessVerified ? (
+                <View style={styles.livenessOkPill}>
+                  <Text style={styles.livenessOkText}>
+                    ✓ Liveness Terverifikasi — Menunggu selesai...
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.livenessPromptBox}>
+                  <Text style={styles.livenessPromptText}>
+                    Terdeteksi: {stableMatch.name} — Silakan berkedip atau gerakkan kepala sedikit...
+                  </Text>
+                </View>
+              )}
+            </View>
+          ) : unknownHoldActive ? (
+            <View style={styles.unknownBox}>
+              <ActivityIndicator size="small" color={COLORS.warning} />
+              <Text style={styles.unknownTitle}>Mencocokkan Wajah...</Text>
+              <Text style={styles.unknownSub}>
+                Pastikan wajah terlihat jelas menghadap kamera ({unknownSeconds}/5 detik)
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.centerState}>
+              <Text style={styles.stateTitle}>Arahkan wajah ke kamera...</Text>
+              <Text style={styles.stateDesc}>
+                AI akan menghitung stabilitas wajah 5 detik lalu mencatat Hadir/Terlambat secara otomatis.
+              </Text>
+            </View>
+          )}
+        </View>
+
+        <View style={styles.statusFooter}>
+          {photoMode === 'upload' ? (
+            <>
+              <Text style={styles.footerLabel}>Mode upload foto</Text>
+              <Text style={styles.footerValue}>Single-shot • Manual</Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.footerLabel}>Ambang stabilitas</Text>
+              <Text style={styles.footerValue}>5 detik • Auto-Record</Text>
+            </>
+          )}
+        </View>
+      </Card>
+
+      {/* Daftar Kehadiran Sesi */}
+      {selectedSessionId ? (
+        <Card>
+          <View style={styles.cameraHeader}>
+            <Text style={styles.cardHeading}>
+              Daftar Kehadiran Sesi #{selectedSessionId} ({sessionDetails.length} mhs)
+            </Text>
+            <Text style={styles.autoUpdateTag}>● Terupdate otomatis</Text>
+          </View>
+
+          {sessionDetails.length === 0 ? (
+            <Text style={styles.mutedInfo}>Belum ada mahasiswa yang tercatat pada sesi ini.</Text>
+          ) : (
+            sessionDetails.map((d) => {
+              const label = normalizeAttendanceStatus(d.status);
+              return (
+                <View key={d.id} style={styles.detailRow}>
+                  <View style={styles.flex1}>
+                    <Text style={styles.detailName}>
+                      {d.student?.name || `Student #${d.student_id}`}
+                    </Text>
+                    <Text style={styles.detailSub}>
+                      NPM: {d.student?.nim || '—'} ·{' '}
+                      {d.confirmed_at ? formatTimeId(d.confirmed_at) : '—'}
+                    </Text>
+                  </View>
+                  <StatusBadge status={label} label={label.toUpperCase()} />
+                </View>
+              );
+            })
+          )}
+        </Card>
+      ) : null}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   scroll: { padding: 16, paddingBottom: 28 },
-  loader: { marginVertical: 24 },
-  backBtn: { marginBottom: 10, paddingVertical: 6 },
-  backBtnText: { color: COLORS.primary, fontSize: 14, fontWeight: '700' },
-  dateLimitRow: { flexDirection: 'row', gap: 10 },
-  lateInputBox: { width: 115 },
-  inputLabel: { fontSize: 12, fontWeight: '700', color: COLORS.text, marginBottom: 5 },
-  dateInput: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    backgroundColor: COLORS.bg,
-    color: COLORS.text,
-  },
+  flex1: { flex: 1 },
+  headerRow: { marginBottom: 10 },
+  pageTitle: { fontSize: 18, fontWeight: '800', color: COLORS.text },
+  pageSub: { fontSize: 12, color: COLORS.muted, marginTop: 2, lineHeight: 17 },
+  closeSessionBtn: { marginBottom: 12 },
   rowBetween: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 8,
   },
-  courseCode: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
-  roomBadge: { fontSize: 12, fontWeight: '600', color: COLORS.muted },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: COLORS.text, marginTop: 4 },
-  metaText: { fontSize: 12, color: COLORS.muted, marginTop: 4 },
-  openSessionBtn: { marginTop: 10 },
-  statusActions: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  flexBtn: { flex: 1 },
-  smallCancelBtn: { width: 105 },
-  scanModeRow: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.bg,
-    borderRadius: 12,
-    padding: 4,
-    marginBottom: 12,
-    gap: 4,
+  cardHeading: { fontSize: 14, fontWeight: '700', color: COLORS.text },
+  newSessionToggleBtn: {
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
+    backgroundColor: COLORS.primarySoft,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
-  scanModeBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-    borderRadius: 9,
-    alignItems: 'center',
-  },
-  scanModeBtnActive: {
-    backgroundColor: COLORS.surface,
+  newSessionToggleText: { fontSize: 11, fontWeight: '700', color: COLORS.primaryDark },
+  mutedInfo: { fontSize: 12, color: COLORS.muted, marginTop: 8, lineHeight: 17 },
+  chipScroll: { marginTop: 10 },
+  sessionChip: {
     borderWidth: 1,
     borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    backgroundColor: COLORS.bg,
+    marginRight: 8,
+    minWidth: 175,
   },
-  scanModeText: { fontSize: 11, fontWeight: '600', color: COLORS.muted, textAlign: 'center' },
-  scanModeTextActive: { color: COLORS.primary, fontWeight: '700' },
-  photoBtnRow: { flexDirection: 'row', gap: 10 },
-  previewWrap: { marginTop: 12 },
-  previewImg: { width: '100%', height: 210, borderRadius: 12, backgroundColor: '#E2E8F0' },
-  processBtn: { marginTop: 10 },
-  outcomeSuccess: {
+  sessionChipActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  chipTitle: { fontSize: 12, fontWeight: '800', color: COLORS.text },
+  chipSub: { fontSize: 11, color: COLORS.muted, marginTop: 2 },
+  chipTextActive: { color: COLORS.primaryDark },
+  newSessionBox: {
     marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  fieldLabel: { fontSize: 12, fontWeight: '700', color: COLORS.text, marginTop: 6, marginBottom: 4 },
+  filterPill: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    backgroundColor: COLORS.bg,
+    marginRight: 8,
+  },
+  filterPillActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
+  filterPillText: { fontSize: 11, fontWeight: '600', color: COLORS.muted },
+  filterPillTextActive: { color: COLORS.primaryDark, fontWeight: '700' },
+  formRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  lateCol: { width: 115 },
+  input: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    backgroundColor: COLORS.bg,
+    color: COLORS.text,
+  },
+  createBtn: { marginTop: 12 },
+  cameraHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    paddingBottom: 10,
+    marginBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  // Biometric overlay styles
+  corner: {
+    position: 'absolute',
+    width: 28,
+    height: 28,
+  },
+  cornerTL: {
+    top: 14,
+    left: 14,
+    borderTopWidth: 2.5,
+    borderLeftWidth: 2.5,
+    borderColor: '#38BDF8',
+    borderTopLeftRadius: 10,
+  },
+  cornerTR: {
+    top: 14,
+    right: 14,
+    borderTopWidth: 2.5,
+    borderRightWidth: 2.5,
+    borderColor: '#818CF8',
+    borderTopRightRadius: 10,
+  },
+  cornerBL: {
+    bottom: 14,
+    left: 14,
+    borderBottomWidth: 2.5,
+    borderLeftWidth: 2.5,
+    borderColor: '#818CF8',
+    borderBottomLeftRadius: 10,
+  },
+  cornerBR: {
+    bottom: 14,
+    right: 14,
+    borderBottomWidth: 2.5,
+    borderRightWidth: 2.5,
+    borderColor: '#38BDF8',
+    borderBottomRightRadius: 10,
+  },
+  scanline: {
+    position: 'absolute',
+    left: 28,
+    right: 28,
+    height: 2,
+    backgroundColor: '#38BDF8',
+  },
+  overlayTopPillWrap: {
+    position: 'absolute',
+    top: 14,
+    left: 50,
+    right: 50,
+    alignItems: 'flex-start',
+  },
+  overlayPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderWidth: 1,
+  },
+  overlayPillWarn: { backgroundColor: 'rgba(255,255,255,0.95)', borderColor: '#FDE68A' },
+  overlayPillTextWarn: { fontSize: 11, fontWeight: '700', color: COLORS.warning },
+  overlayPillSuccess: { backgroundColor: COLORS.success, borderColor: COLORS.success },
+  overlayPillDanger: { backgroundColor: COLORS.danger, borderColor: COLORS.danger },
+  overlayPillTextLight: { fontSize: 11, fontWeight: '700', color: '#FFFFFF' },
+  overlayPillPrimary: { backgroundColor: 'rgba(255,255,255,0.95)', borderColor: '#C7D2FE' },
+  overlayPillTextPrimary: { fontSize: 11, fontWeight: '700', color: COLORS.primaryDark },
+  overlayPillIdle: { backgroundColor: 'rgba(255,255,255,0.92)', borderColor: COLORS.border },
+  overlayPillTextIdle: { fontSize: 11, fontWeight: '600', color: COLORS.text },
+  emeraldDot: { width: 7, height: 7, borderRadius: 999, backgroundColor: COLORS.success },
+  overlayProgressBadge: {
+    position: 'absolute',
+    bottom: 14,
+    right: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    maxWidth: 210,
+  },
+  overlaySecCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 999,
+    borderWidth: 2.5,
+    borderColor: COLORS.primary,
+    backgroundColor: COLORS.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  overlaySecText: { fontSize: 10, fontWeight: '800', color: COLORS.primaryDark },
+  overlayMatchInfo: { flexShrink: 1 },
+  overlayMatchName: { fontSize: 11, fontWeight: '700', color: COLORS.text },
+  overlayMatchScore: { fontSize: 10, color: COLORS.muted },
+  // Status AI Real-Time card
+  statusBody: {
+    paddingVertical: 8,
+    minHeight: 130,
+    justifyContent: 'center',
+  },
+  centerState: {
+    alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    gap: 5,
+  },
+  stateTitle: { fontSize: 15, fontWeight: '700', color: COLORS.text, textAlign: 'center' },
+  stateDesc: { fontSize: 12, color: COLORS.muted, textAlign: 'center', lineHeight: 17 },
+  outcomeSuccessBox: {
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#A7F3D0',
     backgroundColor: COLORS.successSoft,
     padding: 14,
+    alignItems: 'center',
     gap: 4,
   },
-  outcomeName: { fontSize: 16, fontWeight: '800', color: COLORS.text, marginTop: 4 },
-  outcomeMeta: { fontSize: 12, fontWeight: '600', color: COLORS.success },
-  outcomeFail: {
-    marginTop: 12,
+  outcomeName: { fontSize: 17, fontWeight: '800', color: COLORS.text, marginTop: 4, textAlign: 'center' },
+  outcomeNim: { fontSize: 12, fontWeight: '600', color: COLORS.muted, textAlign: 'center' },
+  outcomeMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 },
+  outcomeTime: { fontSize: 12, fontWeight: '600', color: COLORS.text },
+  outcomeCooldownSuccess: { fontSize: 11, fontWeight: '600', color: COLORS.success, marginTop: 6 },
+  outcomeFailBox: {
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#FECDD3',
     backgroundColor: COLORS.dangerSoft,
     padding: 14,
-    gap: 4,
-  },
-  outcomeFailText: { fontSize: 12, fontWeight: '600', color: COLORS.danger, marginTop: 4 },
-  pollingBox: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 10,
-    padding: 10,
-    borderRadius: 10,
+    gap: 6,
+  },
+  outcomeFailMsg: { fontSize: 13, fontWeight: '700', color: COLORS.danger, textAlign: 'center' },
+  outcomeCooldownFail: { fontSize: 11, fontWeight: '600', color: COLORS.danger },
+  scanningBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#C7D2FE',
     backgroundColor: COLORS.primarySoft,
+    padding: 14,
+    alignItems: 'center',
+    gap: 6,
   },
-  pollingText: { flex: 1, fontSize: 12, fontWeight: '600', color: COLORS.primaryDark },
-  filterRow: { marginBottom: 4 },
-  filterChip: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
+  scanningKicker: { fontSize: 11, fontWeight: '800', color: COLORS.primary },
+  progressTrack: {
+    width: '100%',
+    height: 8,
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    backgroundColor: COLORS.bg,
-    marginRight: 8,
+    backgroundColor: '#E2E8F0',
+    overflow: 'hidden',
+    marginVertical: 4,
   },
-  filterChipActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
-  filterChipText: { fontSize: 12, fontWeight: '600', color: COLORS.muted },
-  filterChipTextActive: { color: COLORS.primaryDark },
-  mutedInfo: { fontSize: 13, color: COLORS.muted, marginTop: 8, lineHeight: 18 },
-  recTabs: { marginBottom: 10 },
-  recTab: {
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: COLORS.primary,
+  },
+  livenessOkPill: {
+    marginTop: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    backgroundColor: COLORS.successSoft,
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
-    marginRight: 8,
+    paddingVertical: 5,
   },
-  recTabActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primarySoft },
-  recTabText: { fontSize: 12, fontWeight: '600', color: COLORS.muted },
-  recTabTextActive: { color: COLORS.primaryDark },
-  auditText: { fontSize: 12, color: COLORS.muted, fontWeight: '600' },
-  cautionBox: {
+  livenessOkText: { fontSize: 11, fontWeight: '700', color: COLORS.success },
+  livenessPromptBox: {
+    marginTop: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    backgroundColor: COLORS.skySoft,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  livenessPromptText: { fontSize: 11, fontWeight: '600', color: COLORS.skyDark, textAlign: 'center' },
+  unknownBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
     backgroundColor: COLORS.warningSoft,
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 10,
-    marginBottom: 8,
+    padding: 14,
+    alignItems: 'center',
+    gap: 6,
   },
-  cautionText: { fontSize: 12, color: '#92400E', lineHeight: 17 },
-  faceBox: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    padding: 12,
-    marginTop: 10,
-    backgroundColor: COLORS.bg,
-  },
-  faceBoxWarning: { borderColor: COLORS.warning, backgroundColor: '#FFFBEB' },
-  faceTitle: { fontSize: 14, fontWeight: '700', color: COLORS.text },
-  scoreRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  scoreText: { fontSize: 12, fontWeight: '600', color: COLORS.muted },
-  qualityNoteText: { fontSize: 12, color: COLORS.warning, fontWeight: '600', marginTop: 4 },
-  studentSelector: {
-    marginTop: 8,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 10,
-    padding: 10,
+  unknownTitle: { fontSize: 14, fontWeight: '700', color: COLORS.warning },
+  unknownSub: { fontSize: 12, color: '#92400E', textAlign: 'center' },
+  statusFooter: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-  },
-  flex1: { flex: 1 },
-  selectorLabel: { fontSize: 11, color: COLORS.muted },
-  selectorValue: { fontSize: 13, fontWeight: '700', color: COLORS.text, marginTop: 2 },
-  changeLink: { fontSize: 12, fontWeight: '700', color: COLORS.primary },
-  pillRow: { flexDirection: 'row', gap: 5, marginTop: 8 },
-  statusPill: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.surface,
     alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
   },
-  statusPillActive: { borderColor: COLORS.primary, backgroundColor: COLORS.primary },
-  statusPillText: { fontSize: 11, fontWeight: '600', color: COLORS.muted },
-  statusPillTextActive: { color: '#FFFFFF' },
-  confirmBtn: { marginTop: 14 },
+  footerLabel: { fontSize: 11, color: COLORS.muted },
+  footerValue: { fontSize: 11, fontWeight: '700', color: COLORS.primary },
+  autoUpdateTag: { fontSize: 11, fontWeight: '600', color: COLORS.success },
   detailRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1200,4 +1443,73 @@ const styles = StyleSheet.create({
   },
   detailName: { fontSize: 14, fontWeight: '600', color: COLORS.text },
   detailSub: { fontSize: 12, color: COLORS.muted, marginTop: 2 },
+  modeSwitcher: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    padding: 3,
+    gap: 2,
+  },
+  modeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  modeBtnActive: {
+    backgroundColor: COLORS.surface,
+  },
+  modeBtnText: { fontSize: 11, fontWeight: '600', color: COLORS.muted },
+  modeBtnTextActive: { color: COLORS.primaryDark, fontWeight: '700' },
+  webcamSection: { gap: 10 },
+  webcamStatusRow: { flexDirection: 'row', alignItems: 'center' },
+  uploadSection: { gap: 10 },
+  uploadPickRow: { flexDirection: 'row', gap: 8 },
+  uploadPreviewBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    padding: 8,
+  },
+  uploadPreviewImg: { width: '100%', height: 220, borderRadius: 8 },
+  uploadResultBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+    padding: 12,
+    gap: 10,
+  },
+  uploadResultTitle: { fontSize: 13, fontWeight: '700', color: COLORS.text },
+  uploadResultMeta: { fontSize: 11, color: COLORS.muted },
+  uploadFacesList: { gap: 8 },
+  uploadFaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  unknownFaceLabel: { fontSize: 13, fontWeight: '600', color: COLORS.warning },
+  recordBtn: { backgroundColor: COLORS.success },
+  recordedBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    backgroundColor: COLORS.successSoft,
+    padding: 12,
+    gap: 8,
+  },
+  recordedTitle: { fontSize: 12, fontWeight: '700', color: COLORS.success },
+  recordedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  recordedStudent: { flex: 1, fontSize: 12, fontWeight: '600', color: COLORS.text },
 });

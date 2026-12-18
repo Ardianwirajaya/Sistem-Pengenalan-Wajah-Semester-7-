@@ -1,7 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import type { ImagePickerAsset } from 'expo-image-picker';
 import { mockApi } from './mock';
+
+export interface PhotoAsset {
+  uri: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  file?: File;
+}
 
 /**
  * Set `true` untuk menguji seluruh alur UI di HP tanpa backend Laravel aktif.
@@ -557,7 +563,7 @@ async function request<T>(
 export async function appendPhotoToFormData(
   formData: FormData,
   fieldName: string,
-  asset: ImagePickerAsset,
+  asset: PhotoAsset,
 ): Promise<void> {
   const rawName = asset.fileName || asset.uri.split('/').pop() || 'photo.jpg';
   const hasValidExt = /\.(jpe?g|png)$/i.test(rawName);
@@ -568,9 +574,8 @@ export async function appendPhotoToFormData(
       : 'image/jpeg';
 
   if (Platform.OS === 'web') {
-    const webAsset = asset as ImagePickerAsset & { file?: File };
-    if (webAsset.file) {
-      formData.append(fieldName, webAsset.file, filename);
+    if (asset.file) {
+      formData.append(fieldName, asset.file, filename);
       return;
     }
     const res = await fetch(asset.uri);
@@ -660,12 +665,58 @@ export async function logout(): Promise<void> {
   }
 }
 
+// --- User Management (Admin Only) ---
+export function getUsers(search?: string): Promise<User[]> {
+  return request<User[]>(`/users${buildQuery({ search })}`);
+}
+
+export function registerUser(payload: {
+  name: string;
+  email: string;
+  password: string;
+  password_confirmation: string;
+  role: 'admin' | 'dosen';
+  is_active?: boolean;
+}): Promise<{ message: string; user: User }> {
+  return request<{ message: string; user: User }>('/auth/register', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function getUserById(id: number): Promise<User> {
+  return request<User>(`/users/${id}`);
+}
+
+export function updateUser(
+  id: number,
+  payload: Partial<{
+    name: string;
+    email: string;
+    role: 'admin' | 'dosen';
+    is_active: boolean;
+    password: string;
+    password_confirmation: string;
+  }>,
+): Promise<{ message: string; user: User }> {
+  return request<{ message: string; user: User }>(`/users/${id}`, {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export function deleteUser(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/users/${id}`, {
+    method: 'DELETE',
+  });
+}
+
 // --- Student Self-Service Portal ---
 export function getStudentMyAttendance(): Promise<StudentPortalResponse> {
   return request<StudentPortalResponse>('/student/me/attendance');
 }
 
-export async function uploadMyFace(asset: ImagePickerAsset, isPrimary = true): Promise<StudentFace> {
+export async function uploadMyFace(asset: PhotoAsset, isPrimary = true): Promise<StudentFace> {
   const formData = new FormData();
   await appendPhotoToFormData(formData, 'photo', asset);
   formData.append('is_primary', isPrimary ? '1' : '0');
@@ -844,7 +895,7 @@ export function closeAttendanceSession(id: number): Promise<{
 // --- Face Recognition ---
 export async function uploadRecognitionPhoto(
   attendanceSessionId: number,
-  asset: ImagePickerAsset,
+  asset: PhotoAsset,
   options: {
     record?: boolean;
     auto_record?: boolean;
@@ -857,18 +908,16 @@ export async function uploadRecognitionPhoto(
   formData.append('attendance_session_id', String(attendanceSessionId));
   await appendPhotoToFormData(formData, 'photo', asset);
 
-  const shouldRecord = options.record ?? true;
-  formData.append('record', shouldRecord ? '1' : '0');
-
+  if (options.record !== undefined) {
+    formData.append('record', options.record ? '1' : '0');
+  }
   if (options.auto_record !== undefined) {
     formData.append('auto_record', options.auto_record ? '1' : '0');
   }
   if (options.student_id !== undefined) {
     formData.append('student_id', String(options.student_id));
   }
-  if (shouldRecord) {
-    formData.append('liveness_verified', (options.liveness_verified ?? true) ? '1' : '0');
-  } else if (options.liveness_verified !== undefined) {
+  if (options.liveness_verified !== undefined) {
     formData.append('liveness_verified', options.liveness_verified ? '1' : '0');
   }
 
@@ -990,7 +1039,7 @@ export function getStudentFaces(studentId: number): Promise<StudentFace[]> {
 
 export async function uploadStudentFace(
   studentId: number,
-  asset: ImagePickerAsset,
+  asset: PhotoAsset,
   isPrimary: boolean,
 ): Promise<StudentFace> {
   if (USE_MOCK_API) return mockApi.uploadStudentFace(studentId, asset, isPrimary);
