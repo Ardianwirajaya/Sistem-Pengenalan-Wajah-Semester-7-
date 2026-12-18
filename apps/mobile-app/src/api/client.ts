@@ -665,6 +665,52 @@ export async function logout(): Promise<void> {
   }
 }
 
+// --- User Management (Admin Only) ---
+export function getUsers(search?: string): Promise<User[]> {
+  return request<User[]>(`/users${buildQuery({ search })}`);
+}
+
+export function registerUser(payload: {
+  name: string;
+  email: string;
+  password: string;
+  password_confirmation: string;
+  role: 'admin' | 'dosen';
+  is_active?: boolean;
+}): Promise<{ message: string; user: User }> {
+  return request<{ message: string; user: User }>('/auth/register', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function getUserById(id: number): Promise<User> {
+  return request<User>(`/users/${id}`);
+}
+
+export function updateUser(
+  id: number,
+  payload: Partial<{
+    name: string;
+    email: string;
+    role: 'admin' | 'dosen';
+    is_active: boolean;
+    password: string;
+    password_confirmation: string;
+  }>,
+): Promise<{ message: string; user: User }> {
+  return request<{ message: string; user: User }>(`/users/${id}`, {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export function deleteUser(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/users/${id}`, {
+    method: 'DELETE',
+  });
+}
+
 // --- Student Self-Service Portal ---
 export function getStudentMyAttendance(): Promise<StudentPortalResponse> {
   return request<StudentPortalResponse>('/student/me/attendance');

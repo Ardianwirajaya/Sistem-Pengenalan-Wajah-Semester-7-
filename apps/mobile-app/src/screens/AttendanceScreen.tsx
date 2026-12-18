@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -24,10 +25,19 @@ import {
   type AttendanceSession,
   type ClassSchedule,
   type LivenessMetrics,
+  type PhotoAsset,
+  type RecognitionSession,
 } from '../api/client';
 import { LiveCameraCapture, type CameraSnapshot } from '../components/LiveCameraCapture';
 import { ActionButton, Banner, COLORS, Card, StatusBadge } from '../components/Ui';
-import { confirmAction, formatDateOnly, formatError, formatTimeId, todayYmd } from '../utils/media';
+import {
+  confirmAction,
+  formatDateOnly,
+  formatError,
+  formatTimeId,
+  pickImageAsset,
+  todayYmd,
+} from '../utils/media';
 
 const HOLD_DURATION_MS = 5000;
 const UNKNOWN_FAIL_DURATION_MS = 5000;
@@ -111,6 +121,7 @@ export function AttendanceScreen() {
   const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [activeSessionDetail, setActiveSessionDetail] = useState<AttendanceSession | null>(null);
+  const [photoMode, setPhotoMode] = useState<'webcam' | 'upload'>('webcam');
 
   // Form buka sesi baru
   const [showNewSession, setShowNewSession] = useState(false);
@@ -135,6 +146,13 @@ export function AttendanceScreen() {
   const [scanOutcome, setScanOutcome] = useState<ScanOutcome | null>(null);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
+
+  // State upload foto single-shot
+  const [uploadAsset, setUploadAsset] = useState<PhotoAsset | null>(null);
+  const [uploadProcessing, setUploadProcessing] = useState(false);
+  const [uploadRecording, setUploadRecording] = useState(false);
+  const [uploadResult, setUploadResult] = useState<RecognitionSession | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Animated scanline (top 12% <-> 84%)
   const scanlineAnim = useRef(new Animated.Value(0)).current;
@@ -528,6 +546,66 @@ export function AttendanceScreen() {
     );
   }
 
+  async function handlePickUploadPhoto(source: 'camera' | 'library') {
+    setUploadError(null);
+    const { asset, error: pickErr } = await pickImageAsset(source);
+    if (pickErr) {
+      setUploadError(pickErr);
+      return;
+    }
+    if (asset) {
+      setUploadAsset(asset);
+      setUploadResult(null);
+      setUploadError(null);
+    }
+  }
+
+  async function handleProcessUpload() {
+    if (!uploadAsset || !selectedSessionId) return;
+    setUploadProcessing(true);
+    setUploadError(null);
+    setUploadResult(null);
+    try {
+      const res = await uploadRecognitionPhoto(Number(selectedSessionId), uploadAsset, {
+        record: false,
+      });
+      setUploadResult(res);
+    } catch (err) {
+      setUploadError(formatError(err));
+    } finally {
+      setUploadProcessing(false);
+    }
+  }
+
+  async function handleRecordUpload() {
+    if (!uploadAsset || !selectedSessionId) return;
+    setUploadRecording(true);
+    setUploadError(null);
+    try {
+      const res = await uploadRecognitionPhoto(Number(selectedSessionId), uploadAsset, {
+        record: true,
+        auto_record: true,
+        liveness_verified: true,
+      });
+      setUploadResult(res);
+      if ((res.attendance_records ?? []).length === 0) {
+        setUploadError('Tidak ada kehadiran yang tercatat — coba proses ulang foto.');
+      }
+      await loadSessionDetail(Number(selectedSessionId));
+    } catch (err) {
+      setUploadError(formatError(err));
+    } finally {
+      setUploadRecording(false);
+    }
+  }
+
+  const isWebcamLive = photoMode === 'webcam' && cameraActive;
+  const sessionClosed = activeSessionDetail?.status === 'closed';
+  const hasUploadMatched = (uploadResult?.results ?? []).some(
+    (r) => r.status === 'matched' && r.candidate_student_id != null && r.candidate_student != null,
+  );
+  const isUploadRecorded = (uploadResult?.attendance_records ?? []).length > 0;
+
   const sessionDetails = activeSessionDetail?.details || [];
   const cooldownRemainingMs = scanOutcome ? Math.max(0, scanOutcome.until - nowTs) : 0;
   const cooldownSec = Math.ceil(cooldownRemainingMs / 1000);
@@ -745,36 +823,201 @@ export function AttendanceScreen() {
       <Banner message={error} tone="error" onDismiss={() => setError(null)} />
       <Banner message={sessionNotice} tone="success" onDismiss={() => setSessionNotice(null)} />
 
-      {/* Panel Kamera Biometrik (Live Feed) */}
+      {/* Panel Kamera / Upload */}
       <Card>
         <View style={styles.cameraHeader}>
-          <Text style={styles.cardHeading}>Biometric Camera Feed</Text>
-          <StatusBadge
-            status={cameraActive ? 'izin' : 'closed'}
-            label={cameraActive ? 'PEMINDAIAN OTOMATIS AKTIF' : 'KAMERA NONAKTIF'}
-          />
+          <Text style={styles.cardHeading}>
+            {photoMode === 'webcam' ? 'Biometric Camera Feed' : 'Upload Foto Recognition'}
+          </Text>
+          <View style={styles.modeSwitcher}>
+            <Pressable
+              onPress={() => setPhotoMode('webcam')}
+              style={[styles.modeBtn, photoMode === 'webcam' && styles.modeBtnActive]}
+            >
+              <Text style={[styles.modeBtnText, photoMode === 'webcam' && styles.modeBtnTextActive]}>
+                Kamera
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => {
+                setCameraActive(false);
+                setPhotoMode('upload');
+              }}
+              style={[styles.modeBtn, photoMode === 'upload' && styles.modeBtnActive]}
+            >
+              <Text style={[styles.modeBtnText, photoMode === 'upload' && styles.modeBtnTextActive]}>
+                Upload Foto
+              </Text>
+            </Pressable>
+          </View>
         </View>
 
-        <LiveCameraCapture
-          showCaptureButton={false}
-          onActiveChange={setCameraActive}
-          captureSnapshotRef={captureSnapshotRef}
-          overlay={biometricOverlay}
-        />
+        {photoMode === 'webcam' ? (
+          <View style={styles.webcamSection}>
+            <View style={styles.webcamStatusRow}>
+              <StatusBadge
+                status={cameraActive ? 'izin' : 'closed'}
+                label={cameraActive ? 'PEMINDAIAN OTOMATIS AKTIF' : 'KAMERA NONAKTIF'}
+              />
+            </View>
+
+            <LiveCameraCapture
+              showCaptureButton={false}
+              onActiveChange={setCameraActive}
+              captureSnapshotRef={captureSnapshotRef}
+              overlay={biometricOverlay}
+            />
+          </View>
+        ) : (
+          <View style={styles.uploadSection}>
+            <View style={styles.uploadPickRow}>
+              <ActionButton
+                title="Pilih dari Galeri"
+                variant="outline"
+                onPress={() => handlePickUploadPhoto('library')}
+                style={styles.flex1}
+              />
+              <ActionButton
+                title="Ambil Foto"
+                variant="outline"
+                onPress={() => handlePickUploadPhoto('camera')}
+                style={styles.flex1}
+              />
+            </View>
+
+            {uploadAsset ? (
+              <View style={styles.uploadPreviewBox}>
+                <Image
+                  source={{ uri: uploadAsset.uri }}
+                  style={styles.uploadPreviewImg}
+                  resizeMode="contain"
+                />
+              </View>
+            ) : (
+              <Text style={styles.mutedInfo}>
+                Pilih foto (JPG / PNG) dari galeri atau kamera untuk mengenali wajah secara manual.
+              </Text>
+            )}
+
+            <ActionButton
+              title="Proses & Kenali Wajah"
+              loading={uploadProcessing}
+              disabled={!uploadAsset || !selectedSessionId || uploadProcessing || sessionClosed}
+              onPress={handleProcessUpload}
+            />
+
+            <Banner message={uploadError} tone="error" onDismiss={() => setUploadError(null)} />
+
+            {uploadResult ? (
+              <View style={styles.uploadResultBox}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.uploadResultTitle}>
+                    Hasil Pengenalan ({(uploadResult.results ?? []).length} wajah)
+                  </Text>
+                  <Text style={styles.uploadResultMeta}>
+                    {uploadResult.model_version || '—'} • {uploadResult.processing_time_ms ?? 0} ms
+                  </Text>
+                </View>
+
+                {uploadResult.error_message ? (
+                  <Banner message={uploadResult.error_message} tone="warning" />
+                ) : null}
+
+                {(uploadResult.results ?? []).length === 0 && !uploadResult.error_message ? (
+                  <Text style={styles.mutedInfo}>Tidak ada wajah terdeteksi pada foto.</Text>
+                ) : null}
+
+                {(uploadResult.results ?? []).length > 0 ? (
+                  <View style={styles.uploadFacesList}>
+                    {uploadResult.results!.map((r) => {
+                      const matched =
+                        r.status === 'matched' &&
+                        r.candidate_student_id != null &&
+                        r.candidate_student != null;
+                      return (
+                        <View key={r.id} style={styles.uploadFaceRow}>
+                          <View style={styles.flex1}>
+                            {matched ? (
+                              <>
+                                <Text style={styles.detailName}>{r.candidate_student!.name}</Text>
+                                <Text style={styles.detailSub}>{r.candidate_student!.nim}</Text>
+                              </>
+                            ) : (
+                              <Text style={styles.unknownFaceLabel}>Wajah tidak dikenali</Text>
+                            )}
+                          </View>
+                          <StatusBadge
+                            status={matched ? 'active' : 'closed'}
+                            label={
+                              matched
+                                ? `${Math.round((r.similarity_score ?? 0) * 100)}% COCOK`
+                                : r.similarity_score != null
+                                  ? `${Math.round(r.similarity_score * 100)}%`
+                                  : '—'
+                            }
+                          />
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+
+                {hasUploadMatched && !isUploadRecorded ? (
+                  <ActionButton
+                    title="Catat Kehadiran"
+                    loading={uploadRecording}
+                    disabled={uploadRecording}
+                    onPress={handleRecordUpload}
+                    style={styles.recordBtn}
+                  />
+                ) : null}
+
+                {isUploadRecorded ? (
+                  <View style={styles.recordedBox}>
+                    <Text style={styles.recordedTitle}>✓ Kehadiran tercatat:</Text>
+                    {(uploadResult.attendance_records ?? []).map((d) => {
+                      const matchedCandidate = uploadResult.results?.find(
+                        (r) => r.candidate_student_id === d.student_id,
+                      )?.candidate_student;
+                      const studentInfo = d.student ?? matchedCandidate;
+                      const statusLabel = normalizeAttendanceStatus(d.status);
+                      return (
+                        <View key={d.id} style={styles.recordedRow}>
+                          <Text style={styles.recordedStudent} numberOfLines={1}>
+                            {studentInfo?.name || `Student #${d.student_id}`}
+                            {studentInfo?.nim ? ` (${studentInfo.nim})` : ''}
+                          </Text>
+                          <StatusBadge status={statusLabel} label={statusLabel.toUpperCase()} />
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        )}
       </Card>
 
-      {/* Kartu Status AI Real-Time (7 State Persis Website) */}
+      {/* Kartu Status AI Real-Time */}
       <Card>
         <View style={styles.cameraHeader}>
           <Text style={styles.cardHeading}>Status AI Real-Time</Text>
           <StatusBadge
-            status={cameraActive ? 'active' : 'closed'}
-            label={cameraActive ? 'LIVE' : 'STANDBY'}
+            status={isWebcamLive ? 'active' : photoMode === 'upload' ? 'primary' : 'closed'}
+            label={isWebcamLive ? 'LIVE' : photoMode === 'upload' ? 'UPLOAD' : 'STANDBY'}
           />
         </View>
 
         <View style={styles.statusBody}>
-          {!cameraActive ? (
+          {photoMode === 'upload' ? (
+            <View style={styles.centerState}>
+              <Text style={styles.stateTitle}>Mode Upload Foto</Text>
+              <Text style={styles.stateDesc}>
+                Pilih foto di panel atas, lalu ketuk Proses &amp; Kenali Wajah untuk melihat hasil pengenalan.
+              </Text>
+            </View>
+          ) : !isWebcamLive ? (
             <View style={styles.centerState}>
               <Text style={styles.stateTitle}>Siap Memindai</Text>
               <Text style={styles.stateDesc}>
@@ -852,8 +1095,17 @@ export function AttendanceScreen() {
         </View>
 
         <View style={styles.statusFooter}>
-          <Text style={styles.footerLabel}>Ambang stabilitas</Text>
-          <Text style={styles.footerValue}>5 detik • Auto-Record</Text>
+          {photoMode === 'upload' ? (
+            <>
+              <Text style={styles.footerLabel}>Mode upload foto</Text>
+              <Text style={styles.footerValue}>Single-shot • Manual</Text>
+            </>
+          ) : (
+            <>
+              <Text style={styles.footerLabel}>Ambang stabilitas</Text>
+              <Text style={styles.footerValue}>5 detik • Auto-Record</Text>
+            </>
+          )}
         </View>
       </Card>
 
@@ -1191,4 +1443,73 @@ const styles = StyleSheet.create({
   },
   detailName: { fontSize: 14, fontWeight: '600', color: COLORS.text },
   detailSub: { fontSize: 12, color: COLORS.muted, marginTop: 2 },
+  modeSwitcher: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
+    padding: 3,
+    gap: 2,
+  },
+  modeBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  modeBtnActive: {
+    backgroundColor: COLORS.surface,
+  },
+  modeBtnText: { fontSize: 11, fontWeight: '600', color: COLORS.muted },
+  modeBtnTextActive: { color: COLORS.primaryDark, fontWeight: '700' },
+  webcamSection: { gap: 10 },
+  webcamStatusRow: { flexDirection: 'row', alignItems: 'center' },
+  uploadSection: { gap: 10 },
+  uploadPickRow: { flexDirection: 'row', gap: 8 },
+  uploadPreviewBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    padding: 8,
+  },
+  uploadPreviewImg: { width: '100%', height: 220, borderRadius: 8 },
+  uploadResultBox: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+    padding: 12,
+    gap: 10,
+  },
+  uploadResultTitle: { fontSize: 13, fontWeight: '700', color: COLORS.text },
+  uploadResultMeta: { fontSize: 11, color: COLORS.muted },
+  uploadFacesList: { gap: 8 },
+  uploadFaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  unknownFaceLabel: { fontSize: 13, fontWeight: '600', color: COLORS.warning },
+  recordBtn: { backgroundColor: COLORS.success },
+  recordedBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    backgroundColor: COLORS.successSoft,
+    padding: 12,
+    gap: 8,
+  },
+  recordedTitle: { fontSize: 12, fontWeight: '700', color: COLORS.success },
+  recordedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  recordedStudent: { flex: 1, fontSize: 12, fontWeight: '600', color: COLORS.text },
 });
