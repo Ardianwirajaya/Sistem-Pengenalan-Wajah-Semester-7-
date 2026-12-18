@@ -12,7 +12,6 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type { ImagePickerAsset } from 'expo-image-picker';
 import {
   createStudent,
   deleteStudent,
@@ -23,9 +22,11 @@ import {
   updateStudent,
   uploadStudentFace,
   type PaginatedResponse,
+  type PhotoAsset,
   type Student,
   type StudentFace,
 } from '../api/client';
+import { LiveCameraCapture } from '../components/LiveCameraCapture';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
 import { confirmAction, formatError, pickImageAsset } from '../utils/media';
 
@@ -54,9 +55,8 @@ export function StudentsScreen({
   const [confirmDeleteFaceId, setConfirmDeleteFaceId] = useState<number | null>(null);
 
   // Detail face upload state
-  const [detailFaceAsset, setDetailFaceAsset] = useState<ImagePickerAsset | null>(null);
+  const [detailFaceAsset, setDetailFaceAsset] = useState<PhotoAsset | null>(null);
   const [detailIsPrimary, setDetailIsPrimary] = useState(true);
-  const [detailHasConsent, setDetailHasConsent] = useState(false);
 
   // Create / Edit student modal state
   const [formOpen, setFormOpen] = useState(false);
@@ -77,7 +77,8 @@ export function StudentsScreen({
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regProgramStudy, setRegProgramStudy] = useState('Informatika');
-  const [regAsset, setRegAsset] = useState<ImagePickerAsset | null>(null);
+  const [regPhotoMode, setRegPhotoMode] = useState<'camera' | 'upload'>('camera');
+  const [regAsset, setRegAsset] = useState<PhotoAsset | null>(null);
   const [regIsPrimary, setRegIsPrimary] = useState(true);
   const [regFaces, setRegFaces] = useState<StudentFace[]>([]);
   const [regLoadingFaces, setRegLoadingFaces] = useState(false);
@@ -160,7 +161,6 @@ export function StudentsScreen({
   async function openStudentDetail(student: Student) {
     setSelectedStudent(student);
     setDetailFaceAsset(null);
-    setDetailHasConsent(false);
     setConfirmDeleteFaceId(null);
     setError(null);
     setNotice(null);
@@ -285,10 +285,6 @@ export function StudentsScreen({
 
   async function handleUploadDetailFace() {
     if (!selectedStudent || !detailFaceAsset) return;
-    if (!detailHasConsent) {
-      setError('Persetujuan biometrik eksplisit mahasiswa wajib dicentang sebelum mengunggah foto wajah.');
-      return;
-    }
     setBusy('upload-face');
     setError(null);
     setNotice(null);
@@ -297,7 +293,6 @@ export function StudentsScreen({
       const updatedFaces = await getStudentFaces(selectedStudent.id);
       setFaces(updatedFaces);
       setDetailFaceAsset(null);
-      setDetailHasConsent(false);
       setNotice('Foto wajah berhasil didaftarkan & disinkronkan ke AI Service!');
     } catch (err) {
       setError(formatError(err));
@@ -521,18 +516,9 @@ export function StudentsScreen({
             <Switch value={detailIsPrimary} onValueChange={setDetailIsPrimary} />
           </View>
 
-          <Pressable onPress={() => setDetailHasConsent((v) => !v)} style={styles.consentRow}>
-            <View style={[styles.checkbox, detailHasConsent && styles.checkboxChecked]}>
-              {detailHasConsent ? <Text style={styles.checkMark}>✓</Text> : null}
-            </View>
-            <Text style={styles.consentText}>
-              Mahasiswa telah memberikan persetujuan eksplisit atas pengambilan dan penyimpanan data biometrik wajahnya.
-            </Text>
-          </Pressable>
-
           <ActionButton
             title="Unggah & Sinkronkan Wajah"
-            disabled={!detailFaceAsset || !detailHasConsent}
+            disabled={!detailFaceAsset}
             loading={busy === 'upload-face'}
             onPress={handleUploadDetailFace}
             style={styles.saveBtn}
@@ -853,21 +839,51 @@ export function StudentsScreen({
           </Card>
 
           <Card>
-            <Text style={styles.cardHeading}>Ambil Foto Wajah</Text>
-            <View style={styles.actionRow}>
-              <ActionButton
-                title="Ambil Kamera"
-                variant="outline"
-                onPress={() => handlePickFace('register', 'camera')}
-                style={styles.flex1}
+            <View style={styles.segmentRow}>
+              <Pressable
+                onPress={() => setRegPhotoMode('camera')}
+                style={[styles.segmentBtn, regPhotoMode === 'camera' && styles.segmentBtnActive]}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    regPhotoMode === 'camera' && styles.segmentTextActive,
+                  ]}
+                >
+                  Ambil dari Kamera
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setRegPhotoMode('upload')}
+                style={[styles.segmentBtn, regPhotoMode === 'upload' && styles.segmentBtnActive]}
+              >
+                <Text
+                  style={[
+                    styles.segmentText,
+                    regPhotoMode === 'upload' && styles.segmentTextActive,
+                  ]}
+                >
+                  Upload File Foto
+                </Text>
+              </Pressable>
+            </View>
+
+            {regPhotoMode === 'camera' ? (
+              <LiveCameraCapture
+                showCaptureButton
+                captureLabel="Tangkap Foto Wajah"
+                onCapture={(asset) => {
+                  setRegAsset(asset);
+                  setError(null);
+                }}
               />
+            ) : (
               <ActionButton
-                title="Pilih Galeri"
+                title={regAsset ? 'Ganti File Foto Wajah' : 'Pilih File Foto (JPG / PNG)'}
                 variant="outline"
                 onPress={() => handlePickFace('register', 'library')}
-                style={styles.flex1}
               />
-            </View>
+            )}
 
             {regAsset ? (
               <View>
