@@ -13,6 +13,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
+use Illuminate\Support\Facades\Http;
 
 class RecognitionReportApiTest extends TestCase
 {
@@ -20,7 +21,7 @@ class RecognitionReportApiTest extends TestCase
 
     private string $token;
 
-    protected function setUp(): void
+        protected function setUp(): void
     {
         parent::setUp();
 
@@ -36,6 +37,26 @@ class RecognitionReportApiTest extends TestCase
             'email' => 'rec-rep@example.com',
             'password' => 'password',
         ])->json('token');
+
+        Http::fake([
+            '*/recognize' => Http::response([
+                'session_id' => 1,
+                'model_version' => 'arcface-test',
+                'processing_time_ms' => 1200,
+                'quality_ok' => true,
+                'quality_warning' => null,
+                'faces' => [
+                    [
+                        'bbox' => [100, 100, 180, 180],
+                        'candidate_student_id' => null,
+                        'similarity_score' => 0.3,
+                        'status' => 'unknown',
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        Http::preventStrayRequests();
     }
 
     private function auth()
@@ -89,14 +110,14 @@ class RecognitionReportApiTest extends TestCase
 
         $response->assertStatus(201)
             ->assertJsonPath('status', 'completed')
-            ->assertJsonPath('model_version', 'mock-v1')
+            ->assertJsonPath('model_version', 'arcface-test')
             ->assertJsonStructure([
                 'results' => [
                     ['id', 'bbox', 'candidate_student_id', 'similarity_score', 'status'],
                 ],
             ]);
 
-        $this->assertGreaterThan(0, count($response->json('results')));
+        $this->assertCount(1, $response->json('results'));
     }
 
     public function test_reject_upload_when_session_closed(): void

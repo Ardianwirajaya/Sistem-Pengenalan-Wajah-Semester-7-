@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   CalendarClock,
@@ -14,21 +14,21 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import type { ClassSchedule, Course, Kelas } from '../types/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useDebouncedValue } from '../lib/useDebouncedValue';
 
 type AcademicTab = 'courses' | 'classes' | 'schedules';
 
 export function AcademicPage() {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<AcademicTab>('courses');
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [classes, setClasses] = useState<Kelas[]>([]);
-  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 
   // Filters
   const [courseSearch, setCourseSearch] = useState('');
+  const debouncedCourseSearch = useDebouncedValue(courseSearch, 300);
   const [filterClassCourseId, setFilterClassCourseId] = useState('');
   const [filterSchClassId, setFilterSchClassId] = useState('');
   const [filterSchDay, setFilterSchDay] = useState('');
@@ -57,35 +57,53 @@ export function AcademicPage() {
   const [schEnd, setSchEnd] = useState('09:40');
   const [schRoom, setSchRoom] = useState('');
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [c, cls, sch] = await Promise.all([
-        api.getCourses(courseSearch || undefined),
-        api.getClasses({
-          course_id: filterClassCourseId ? Number(filterClassCourseId) : undefined,
-        }),
-        api.getClassSchedules({
-          class_id: filterSchClassId ? Number(filterSchClassId) : undefined,
-          day: filterSchDay || undefined,
-        }),
-      ]);
-      setCourses(c);
-      setClasses(cls);
-      setSchedules(sch);
-      setClassCourseId((prev) => prev || (c[0] ? String(c[0].id) : ''));
-      setSchClassId((prev) => prev || (cls[0] ? String(cls[0].id) : ''));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data akademik.');
-    } finally {
-      setLoading(false);
-    }
-  }, [courseSearch, filterClassCourseId, filterSchClassId, filterSchDay]);
+    const coursesQuery = useQuery({
+    queryKey: ['courses', debouncedCourseSearch],
+    queryFn: () => api.getCourses(debouncedCourseSearch || undefined),
+  });
+  const classesQuery = useQuery({
+    queryKey: ['classes', filterClassCourseId],
+    queryFn: () =>
+      api.getClasses({
+        course_id: filterClassCourseId ? Number(filterClassCourseId) : undefined,
+      }),
+  });
+  const schedulesQuery = useQuery({
+    queryKey: ['class-schedules', filterSchClassId, filterSchDay],
+    queryFn: () =>
+      api.getClassSchedules({
+        class_id: filterSchClassId ? Number(filterSchClassId) : undefined,
+        day: filterSchDay || undefined,
+      }),
+  });
+
+  const courses = coursesQuery.data ?? [];
+  const classes = classesQuery.data ?? [];
+  const schedules = schedulesQuery.data ?? [];
+  const loading =
+    coursesQuery.isPending || classesQuery.isPending || schedulesQuery.isPending;
+
+  const queryError = coursesQuery.error ?? classesQuery.error ?? schedulesQuery.error;
+  const fetchError =
+    queryError instanceof Error
+      ? queryError.message
+      : queryError
+        ? 'Gagal memuat data akademik.'
+        : null;
 
   useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+    if (!classCourseId && courses.length > 0) setClassCourseId(String(courses[0].id));
+  }, [courses, classCourseId]);
+
+  useEffect(() => {
+    if (!schClassId && classes.length > 0) setSchClassId(String(classes[0].id));
+  }, [classes, schClassId]);
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ['courses'] });
+    queryClient.invalidateQueries({ queryKey: ['classes'] });
+    queryClient.invalidateQueries({ queryKey: ['class-schedules'] });
+  };
 
   // Modal openers
   const openCreateCourse = () => {
@@ -166,7 +184,7 @@ export function AcademicPage() {
         await api.createCourse(payload);
       }
       setCourseModalOpen(false);
-      await loadAll();
+      invalidateAll();
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : 'Gagal menyimpan mata kuliah.');
     } finally {
@@ -192,7 +210,7 @@ export function AcademicPage() {
         await api.createClass(payload);
       }
       setClassModalOpen(false);
-      await loadAll();
+      invalidateAll();
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : 'Gagal menyimpan kelas.');
     } finally {
@@ -218,7 +236,7 @@ export function AcademicPage() {
         await api.createClassSchedule(payload);
       }
       setScheduleModalOpen(false);
-      await loadAll();
+      invalidateAll();
     } catch (err) {
       setModalError(err instanceof ApiError ? err.message : 'Gagal menyimpan jadwal.');
     } finally {
@@ -231,7 +249,7 @@ export function AcademicPage() {
     setError(null);
     try {
       await fn();
-      await loadAll();
+      invalidateAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal menghapus data.');
     }
@@ -273,19 +291,17 @@ export function AcademicPage() {
           <button
             type="button"
             onClick={() => setActiveTab('courses')}
-            className={`flex items-center justify-between rounded-xl px-4 py-3 text-xs font-semibold transition cursor-pointer ${
-              activeTab === 'courses'
+            className={`flex items-center justify-between rounded-xl px-4 py-3 text-xs font-semibold transition cursor-pointer ${activeTab === 'courses'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
+              }`}
           >
             <span className="inline-flex items-center gap-2.5">
               <span
-                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${
-                  activeTab === 'courses'
+                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${activeTab === 'courses'
                     ? 'bg-white/20 text-white'
                     : 'bg-indigo-50 text-indigo-600'
-                }`}
+                  }`}
               >
                 1
               </span>
@@ -293,11 +309,10 @@ export function AcademicPage() {
               Mata Kuliah
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${
-                activeTab === 'courses'
+              className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${activeTab === 'courses'
                   ? 'bg-white/20 text-white'
                   : 'bg-slate-100 text-slate-600'
-              }`}
+                }`}
             >
               {courses.length}
             </span>
@@ -306,19 +321,17 @@ export function AcademicPage() {
           <button
             type="button"
             onClick={() => setActiveTab('classes')}
-            className={`flex items-center justify-between rounded-xl px-4 py-3 text-xs font-semibold transition cursor-pointer ${
-              activeTab === 'classes'
+            className={`flex items-center justify-between rounded-xl px-4 py-3 text-xs font-semibold transition cursor-pointer ${activeTab === 'classes'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
+              }`}
           >
             <span className="inline-flex items-center gap-2.5">
               <span
-                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${
-                  activeTab === 'classes'
+                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${activeTab === 'classes'
                     ? 'bg-white/20 text-white'
                     : 'bg-sky-50 text-sky-600'
-                }`}
+                  }`}
               >
                 2
               </span>
@@ -326,11 +339,10 @@ export function AcademicPage() {
               Kelas
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${
-                activeTab === 'classes'
+              className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${activeTab === 'classes'
                   ? 'bg-white/20 text-white'
                   : 'bg-slate-100 text-slate-600'
-              }`}
+                }`}
             >
               {classes.length}
             </span>
@@ -339,19 +351,17 @@ export function AcademicPage() {
           <button
             type="button"
             onClick={() => setActiveTab('schedules')}
-            className={`flex items-center justify-between rounded-xl px-4 py-3 text-xs font-semibold transition cursor-pointer ${
-              activeTab === 'schedules'
+            className={`flex items-center justify-between rounded-xl px-4 py-3 text-xs font-semibold transition cursor-pointer ${activeTab === 'schedules'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-            }`}
+              }`}
           >
             <span className="inline-flex items-center gap-2.5">
               <span
-                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${
-                  activeTab === 'schedules'
+                className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${activeTab === 'schedules'
                     ? 'bg-white/20 text-white'
                     : 'bg-emerald-50 text-emerald-600'
-                }`}
+                  }`}
               >
                 3
               </span>
@@ -359,11 +369,10 @@ export function AcademicPage() {
               Jadwal Kelas
             </span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${
-                activeTab === 'schedules'
+              className={`rounded-full px-2 py-0.5 text-[11px] font-mono ${activeTab === 'schedules'
                   ? 'bg-white/20 text-white'
                   : 'bg-slate-100 text-slate-600'
-              }`}
+                }`}
             >
               {schedules.length}
             </span>
@@ -380,7 +389,7 @@ export function AcademicPage() {
         </p>
       </div>
 
-      {error && (
+      {(error || fetchError) && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
           <span>{error}</span>

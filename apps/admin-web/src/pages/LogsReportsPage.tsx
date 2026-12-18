@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ClipboardList,
   BarChart3,
@@ -17,10 +17,8 @@ import { api, ApiError } from '../lib/api';
 import type {
   AttendanceReport,
   AttendanceSession,
-  ClassSchedule,
-  Kelas,
-  PaginatedResponse,
 } from '../types/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 function StatusBadge({ status }: { status: string }) {
   const normalized =
@@ -54,14 +52,10 @@ function StatusBadge({ status }: { status: string }) {
 
 export function LogsReportsPage() {
   const [tab, setTab] = useState<'sessions' | 'reports'>('sessions');
-  const [sessionsData, setSessionsData] = useState<PaginatedResponse<AttendanceSession> | null>(
-    null
-  );
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [scheduleFilter, setScheduleFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [loadingSessions, setLoadingSessions] = useState(true);
 
   // Buka sesi baru
   const [showNewSession, setShowNewSession] = useState(false);
@@ -76,8 +70,6 @@ export function LogsReportsPage() {
   const [closingId, setClosingId] = useState<number | null>(null);
 
   // Reports
-  const [classes, setClasses] = useState<Kelas[]>([]);
-  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [reportClassId, setReportClassId] = useState('');
   const [reportScheduleId, setReportScheduleId] = useState('');
   const [reportFrom, setReportFrom] = useState('');
@@ -89,38 +81,36 @@ export function LogsReportsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadSessions = useCallback(async () => {
-    setLoadingSessions(true);
-    setError(null);
-    try {
-      const res = await api.getAttendanceSessions({
+  const queryClient = useQueryClient();
+
+  const sessionsQuery = useQuery({
+    queryKey: ['attendance-sessions', scheduleFilter, statusFilter, dateFilter, page],
+    queryFn: () =>
+      api.getAttendanceSessions({
         class_schedule_id: scheduleFilter ? Number(scheduleFilter) : undefined,
         status: statusFilter || undefined,
         date: dateFilter || undefined,
         page,
-      });
-      setSessionsData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat riwayat sesi.');
-    } finally {
-      setLoadingSessions(false);
-    }
-  }, [scheduleFilter, statusFilter, dateFilter, page]);
+      }),
+  });
+  const sessionsData = sessionsQuery.data ?? null;
+  const loadingSessions = sessionsQuery.isPending;
+
+  const classesQuery = useQuery({ queryKey: ['classes'], queryFn: () => api.getClasses() });
+  const schedulesQuery = useQuery({
+    queryKey: ['class-schedules'],
+    queryFn: () => api.getClassSchedules(),
+  });
+  const classes = classesQuery.data ?? [];
+  const schedules = schedulesQuery.data ?? [];
 
   useEffect(() => {
-    loadSessions();
-  }, [loadSessions]);
+    if (!reportClassId && classes.length > 0) setReportClassId(String(classes[0].id));
+  }, [classes, reportClassId]);
 
   useEffect(() => {
-    Promise.all([api.getClasses(), api.getClassSchedules()])
-      .then(([cls, sch]) => {
-        setClasses(cls);
-        setSchedules(sch);
-        if (cls[0]) setReportClassId(String(cls[0].id));
-        if (sch[0]) setNewScheduleId(String(sch[0].id));
-      })
-      .catch(() => {});
-  }, []);
+    if (!newScheduleId && schedules.length > 0) setNewScheduleId(String(schedules[0].id));
+  }, [schedules, newScheduleId]);
 
   const handleCreateSession = async () => {
     if (!newScheduleId || !newDate) return;
@@ -135,7 +125,7 @@ export function LogsReportsPage() {
       });
       setShowNewSession(false);
       setPage(1);
-      await loadSessions();
+      queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal membuka sesi presensi baru.');
     } finally {
@@ -173,7 +163,8 @@ export function LogsReportsPage() {
       setNotice(
         `${res.message} (Hadir: ${res.summary.hadir}, Terlambat: ${res.summary.terlambat}, Alpha: ${res.summary.alpha})`
       );
-      await loadSessions();
+      queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       if (selectedSession && selectedSession.id === sessionId) {
         await handleOpenDetail(sessionId);
       }
@@ -251,11 +242,10 @@ export function LogsReportsPage() {
         <button
           type="button"
           onClick={() => setTab('sessions')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-            tab === 'sessions'
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${tab === 'sessions'
               ? 'bg-indigo-600 text-white shadow-xs'
               : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-          }`}
+            }`}
         >
           <ClipboardList className="h-4 w-4" />
           Daftar Sesi Pertemuan
@@ -263,11 +253,10 @@ export function LogsReportsPage() {
         <button
           type="button"
           onClick={() => setTab('reports')}
-          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${
-            tab === 'reports'
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition cursor-pointer ${tab === 'reports'
               ? 'bg-indigo-600 text-white shadow-xs'
               : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
-          }`}
+            }`}
         >
           <BarChart3 className="h-4 w-4" />
           Rekap & Export CSV
@@ -431,15 +420,14 @@ export function LogsReportsPage() {
                         </td>
                         <td className="px-5 py-3.5">
                           <span
-                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
-                              s.status === 'open' || s.status === 'active'
+                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold capitalize ${s.status === 'open' || s.status === 'active'
                                 ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                                 : s.status === 'scheduled'
                                   ? 'border-sky-200 bg-sky-50 text-sky-700'
                                   : s.status === 'closed'
                                     ? 'border-slate-200 bg-slate-100 text-slate-600'
                                     : 'border-rose-200 bg-rose-50 text-rose-700'
-                            }`}
+                              }`}
                           >
                             {s.status}
                           </span>
@@ -744,7 +732,7 @@ export function LogsReportsPage() {
                       Log Pengenalan Wajah ({selectedSession.recognition_sessions?.length || 0})
                     </h3>
                     {selectedSession.recognition_sessions &&
-                    selectedSession.recognition_sessions.length > 0 ? (
+                      selectedSession.recognition_sessions.length > 0 ? (
                       selectedSession.recognition_sessions.map((rec) => (
                         <div
                           key={rec.id}

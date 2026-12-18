@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Camera,
   Loader2,
@@ -11,10 +12,15 @@ import {
   Lock,
   Sparkles,
   Clock,
+  Upload,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { WebcamCapture, type WebcamSnapshot } from '../components/WebcamCapture';
-import type { AttendanceSession, ClassSchedule, LivenessMetrics } from '../types/api';
+import type {
+  AttendanceSession,
+  LivenessMetrics,
+  RecognitionSession,
+} from '../types/api';
 
 const HOLD_DURATION_MS = 5000;
 const UNKNOWN_FAIL_DURATION_MS = 5000;
@@ -132,10 +138,9 @@ function ProgressRing({ progress, size = 76 }: { progress: number; size?: number
 }
 
 export function RecognitionPage() {
-  const [openSessions, setOpenSessions] = useState<AttendanceSession[]>([]);
-  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
+  const queryClient = useQueryClient();
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
-  const [activeSessionDetail, setActiveSessionDetail] = useState<AttendanceSession | null>(null);
+  const [photoMode, setPhotoMode] = useState<'webcam' | 'upload'>('webcam');
 
   // Form buka sesi baru
   const [showNewSession, setShowNewSession] = useState(false);
@@ -160,51 +165,69 @@ export function RecognitionPage() {
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [error, setError] = useState<string | null>(null);
 
-  const loadSessionDetail = useCallback(async (sessionId: number) => {
-    try {
-      const detail = await api.getAttendanceSession(sessionId);
-      setActiveSessionDetail(detail);
-    } catch {
-      // Abaikan error refresh sementara
-    }
-  }, []);
+  // State upload foto
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadPreview, setUploadPreview] = useState<string | null>(null);
+  const [uploadProcessing, setUploadProcessing] = useState(false);
+  const [uploadRecording, setUploadRecording] = useState(false);
+  const [uploadResult, setUploadResult] = useState<RecognitionSession | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const loadInitialData = useCallback(async () => {
-    try {
-      const [sessionsRes, schedulesRes] = await Promise.all([
-        api.getAttendanceSessions({ status: 'open' }),
-        api.getClassSchedules(),
-      ]);
+  const openSessionsQuery = useQuery({
+    queryKey: ['attendance-sessions', 'open'],
+    queryFn: () => api.getAttendanceSessions({ status: 'open' }),
+  });
 
-      setOpenSessions(sessionsRes.data);
-      setSchedules(schedulesRes);
+  const schedulesQuery = useQuery({
+    queryKey: ['class-schedules'],
+    queryFn: () => api.getClassSchedules(),
+  });
 
-      setSelectedSessionId((prev) =>
-        prev || (sessionsRes.data.length > 0 ? String(sessionsRes.data[0].id) : '')
-      );
-      setNewScheduleId((prev) =>
-        prev || (schedulesRes.length > 0 ? String(schedulesRes[0].id) : '')
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data sesi dan jadwal.');
-    }
-  }, []);
+  const openSessions: AttendanceSession[] = openSessionsQuery.data?.data ?? [];
+  const schedules = schedulesQuery.data ?? [];
+
+  const sessionDetailQuery = useQuery({
+    queryKey: ['attendance-sessions', 'detail', selectedSessionId],
+    queryFn: () => api.getAttendanceSession(Number(selectedSessionId)),
+    enabled: !!selectedSessionId,
+  });
+
+  const activeSessionDetail = sessionDetailQuery.data ?? null;
+
+  const fetchError = (() => {
+    const qErr = openSessionsQuery.error ?? schedulesQuery.error ?? sessionDetailQuery.error;
+    if (!qErr) return null;
+    return qErr instanceof Error ? qErr.message : 'Gagal memuat data sesi dan jadwal.';
+  })();
 
   useEffect(() => {
-    loadInitialData();
-  }, [loadInitialData]);
+    if (!selectedSessionId && openSessions.length > 0) {
+      setSelectedSessionId(String(openSessions[0].id));
+    }
+  }, [openSessions, selectedSessionId]);
 
   useEffect(() => {
-    if (!selectedSessionId) {
-      setActiveSessionDetail(null);
-      return;
+    if (!newScheduleId && schedules.length > 0) {
+      setNewScheduleId(String(schedules[0].id));
     }
-    loadSessionDetail(Number(selectedSessionId));
-  }, [selectedSessionId, loadSessionDetail]);
+  }, [schedules, newScheduleId]);
+
+  useEffect(() => {
+    return () => {
+      if (uploadPreview && uploadPreview.startsWith('blob:')) {
+        URL.revokeObjectURL(uploadPreview);
+      }
+    };
+  }, [uploadPreview]);
+
+  useEffect(() => {
+    setUploadResult(null);
+    setUploadError(null);
+  }, [selectedSessionId]);
 
   // Real-time ticker untuk cincin progres 5 detik & jeda cooldown
   useEffect(() => {
-    if (!cameraActive) return;
+    if (!cameraActive || photoMode !== 'webcam') return;
     const timer = window.setInterval(() => {
       const now = Date.now();
       setNowTs(now);
@@ -214,11 +237,11 @@ export function RecognitionPage() {
       }
     }, 150);
     return () => window.clearInterval(timer);
-  }, [cameraActive]);
+  }, [cameraActive, photoMode]);
 
   // Loop pemindaian biometrik otomatis saat kamera aktif
   useEffect(() => {
-    if (!cameraActive || !selectedSessionId) {
+    if (!cameraActive || !selectedSessionId || photoMode !== 'webcam') {
       stableMatchRef.current = null;
       missCountRef.current = 0;
       unknownStartedAtRef.current = null;
@@ -311,7 +334,7 @@ export function RecognitionPage() {
               });
               setNowTs(Date.now());
 
-              await loadSessionDetail(sessionId);
+              await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
             } catch (recErr) {
               if (cancelled) return;
               if (recErr instanceof ApiError && recErr.status === 422) {
@@ -376,7 +399,6 @@ export function RecognitionPage() {
               if (cancelled) break;
             }
           } else if (stableMatchRef.current && missCountRef.current < MAX_BRIEF_MISSES) {
-            // Toleransi 1-2 frame meleset saat pengguna menengok/mengangguk untuk liveness
             missCountRef.current += 1;
             const existing = stableMatchRef.current;
             const livenessState = evaluateLivenessStep(
@@ -450,7 +472,11 @@ export function RecognitionPage() {
     return () => {
       cancelled = true;
     };
-  }, [cameraActive, selectedSessionId, loadSessionDetail]);
+  }, [cameraActive, selectedSessionId, photoMode, queryClient]);
+
+  const isWebcamLive = cameraActive && photoMode === 'webcam';
+  const sessionClosed =
+    activeSessionDetail?.status === 'closed' || activeSessionDetail?.status === 'cancelled';
 
   const handleCreateSession = async () => {
     if (!newScheduleId || !newDate) return;
@@ -463,7 +489,7 @@ export function RecognitionPage() {
         date: newDate,
         batas_terlambat_menit: Number(newLateLimit) || 15,
       });
-      setOpenSessions((prev) => [created, ...prev]);
+      await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
       setSelectedSessionId(String(created.id));
       setShowNewSession(false);
     } catch (err) {
@@ -491,13 +517,61 @@ export function RecognitionPage() {
       setSessionNotice(
         `${res.message} (Hadir: ${res.summary.hadir}, Terlambat: ${res.summary.terlambat}, Alpha: ${res.summary.alpha})`
       );
-      await loadSessionDetail(Number(selectedSessionId));
-      const refreshed = await api.getAttendanceSessions({ status: 'open' });
-      setOpenSessions(refreshed.data);
+      await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Gagal menutup sesi.');
     } finally {
       setClosingSession(false);
+    }
+  };
+
+  const handleUploadFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadFile(file);
+    setUploadPreview(URL.createObjectURL(file));
+    setUploadResult(null);
+    setUploadError(null);
+  };
+
+  const handleProcessUpload = async () => {
+    if (!uploadFile || !selectedSessionId) return;
+    setUploadProcessing(true);
+    setUploadError(null);
+    setUploadResult(null);
+    try {
+      const res = await api.submitRecognition(Number(selectedSessionId), uploadFile, {
+        record: false,
+      });
+      setUploadResult(res);
+    } catch (err) {
+      setUploadError(err instanceof ApiError ? err.message : 'Gagal memproses foto.');
+    } finally {
+      setUploadProcessing(false);
+    }
+  };
+
+  const handleRecordUpload = async () => {
+    if (!uploadFile || !selectedSessionId) return;
+    setUploadRecording(true);
+    setUploadError(null);
+    try {
+      const res = await api.submitRecognition(Number(selectedSessionId), uploadFile, {
+        record: true,
+        auto_record: true,
+        liveness_verified: true,
+      });
+      setUploadResult(res);
+      if ((res.attendance_records ?? []).length === 0) {
+        setUploadError('Tidak ada kehadiran yang tercatat — coba proses ulang foto.');
+      }
+      await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+    } catch (err) {
+      setUploadError(err instanceof ApiError ? err.message : 'Gagal mencatat kehadiran.');
+    } finally {
+      setUploadRecording(false);
     }
   };
 
@@ -515,21 +589,23 @@ export function RecognitionPage() {
       : 0;
   const unknownSeconds = Math.min(5, Math.floor(unknownElapsedMs / 1000));
 
+  const hasUploadMatched = (uploadResult?.results ?? []).some(
+    (r) => r.status === 'matched' && r.candidate_student_id != null && r.candidate_student != null
+  );
+  const isUploadRecorded = (uploadResult?.attendance_records ?? []).length > 0;
+
   // Bingkai Biometric Scanner bersih tanpa bounding box
   const biometricOverlay = (
     <div className="pointer-events-none absolute inset-0">
-      {/* Sudut bingkai tipis Indigo / Cyan */}
       <div className="absolute top-4 left-4 h-8 w-8 rounded-tl-xl border-t-2 border-l-2 border-sky-400/90" />
       <div className="absolute top-4 right-4 h-8 w-8 rounded-tr-xl border-t-2 border-r-2 border-indigo-400/90" />
       <div className="absolute bottom-4 left-4 h-8 w-8 rounded-bl-xl border-b-2 border-l-2 border-indigo-400/90" />
       <div className="absolute bottom-4 right-4 h-8 w-8 rounded-br-xl border-b-2 border-r-2 border-sky-400/90" />
 
-      {/* Animasi garis pindai halus saat aktif mendeteksi / memindai */}
       {(stableMatch || unknownHoldActive) && !cooldownRemainingMs && (
         <div className="animate-ai-scanline absolute inset-x-10 h-0.5 bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_12px_rgba(14,165,233,0.85)]" />
       )}
 
-      {/* Pill status ringan */}
       <div className="absolute top-4 left-14">
         {!selectedSessionId ? (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 border border-amber-200 px-3 py-1 text-[11px] font-semibold text-amber-700 shadow-xs">
@@ -558,7 +634,6 @@ export function RecognitionPage() {
         )}
       </div>
 
-      {/* Cincin progres elegan saat mendeteksi 5 detik */}
       {stableMatch && !cooldownRemainingMs && (
         <div className="absolute bottom-4 right-4 flex items-center gap-2 rounded-2xl bg-white/95 border border-slate-200 px-3 py-2 shadow-md">
           <div className="relative flex items-center justify-center">
@@ -603,7 +678,6 @@ export function RecognitionPage() {
         )}
       </div>
 
-      {/* Pilihan Sesi Presensi */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div className="flex-1 space-y-1.5">
@@ -647,7 +721,8 @@ export function RecognitionPage() {
               >
                 {schedules.map((sch) => (
                   <option key={sch.id} value={sch.id}>
-                    {sch.kelas?.course?.code} - {sch.kelas?.name} ({sch.day} {sch.start_time.slice(0, 5)})
+                    {sch.kelas?.course?.code} - {sch.kelas?.name} ({sch.day}{' '}
+                    {sch.start_time.slice(0, 5)})
                   </option>
                 ))}
               </select>
@@ -687,10 +762,10 @@ export function RecognitionPage() {
         )}
       </div>
 
-      {error && (
+      {(error || fetchError) && (
         <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
-          <span>{error}</span>
+          <span>{error ?? fetchError}</span>
         </div>
       )}
 
@@ -702,32 +777,251 @@ export function RecognitionPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Panel Kamera Biometrik */}
+        {/* Panel Kamera / Upload */}
         <div className="lg:col-span-7">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
-                <Camera className="h-4 w-4 text-indigo-600" />
-                <h2 className="text-sm font-semibold text-slate-900">Biometric Camera Feed</h2>
+                {photoMode === 'webcam' ? (
+                  <Camera className="h-4 w-4 text-indigo-600" />
+                ) : (
+                  <Upload className="h-4 w-4 text-indigo-600" />
+                )}
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {photoMode === 'webcam' ? 'Biometric Camera Feed' : 'Upload Foto Recognition'}
+                </h2>
               </div>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                  cameraActive
-                    ? 'bg-sky-50 text-sky-700 border border-sky-200'
-                    : 'bg-slate-100 text-slate-500'
-                }`}
-              >
-                {cameraActive ? 'Pemindaian Otomatis Aktif' : 'Kamera Nonaktif'}
-              </span>
+              <div className="inline-flex rounded-xl bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPhotoMode('webcam')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                    photoMode === 'webcam'
+                      ? 'bg-white text-indigo-700 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Camera className="h-3 w-3" />
+                  Webcam
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPhotoMode('upload')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                    photoMode === 'upload'
+                      ? 'bg-white text-indigo-700 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Upload className="h-3 w-3" />
+                  Upload Foto
+                </button>
+              </div>
             </div>
 
-            <WebcamCapture
-              onCapture={() => {}}
-              showCaptureButton={false}
-              onActiveChange={setCameraActive}
-              captureSnapshotRef={captureSnapshotRef}
-              overlay={biometricOverlay}
-            />
+            {photoMode === 'webcam' ? (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                    cameraActive
+                      ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {cameraActive ? 'Pemindaian Otomatis Aktif' : 'Kamera Nonaktif'}
+                </span>
+
+                <WebcamCapture
+                  onCapture={() => {}}
+                  showCaptureButton={false}
+                  onActiveChange={setCameraActive}
+                  captureSnapshotRef={captureSnapshotRef}
+                  overlay={biometricOverlay}
+                />
+              </>
+            ) : (
+              <div className="space-y-4">
+                <input
+                  id="recognition-upload-input"
+                  type="file"
+                  accept="image/jpeg,image/png,image/jpg"
+                  onChange={handleUploadFileChange}
+                  className="hidden"
+                />
+                <label
+                  htmlFor="recognition-upload-input"
+                  className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-8 text-center hover:border-indigo-400 hover:bg-indigo-50/20 transition cursor-pointer"
+                >
+                  <Upload className="h-8 w-8 text-indigo-500 mb-2" />
+                  <p className="text-sm font-semibold text-slate-700">
+                    Pilih Foto (JPG / PNG, maks 10MB)
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {uploadFile ? uploadFile.name : 'Klik untuk memilih file foto'}
+                  </p>
+                </label>
+
+                {uploadPreview && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <img
+                      src={uploadPreview}
+                      alt="Preview foto"
+                      className="mx-auto max-h-72 rounded-lg object-contain"
+                    />
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleProcessUpload}
+                  disabled={!uploadFile || !selectedSessionId || uploadProcessing || sessionClosed}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {uploadProcessing ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Memproses Foto...
+                    </>
+                  ) : (
+                    <>
+                      <ScanFace className="h-4 w-4" />
+                      Proses &amp; Kenali Wajah
+                    </>
+                  )}
+                </button>
+
+                {uploadError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-500 mt-0.5" />
+                    <span>{uploadError}</span>
+                  </div>
+                )}
+
+                {uploadResult && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-semibold text-slate-900">
+                        Hasil Pengenalan ({(uploadResult.results ?? []).length} wajah)
+                      </h3>
+                      <span className="text-[11px] text-slate-500">
+                        {uploadResult.model_version || '—'} • {uploadResult.processing_time_ms ?? 0} ms
+                      </span>
+                    </div>
+
+                    {uploadResult.error_message && (
+                      <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                        <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                        <span>{uploadResult.error_message}</span>
+                      </div>
+                    )}
+
+                    {(uploadResult.results ?? []).length === 0 && !uploadResult.error_message && (
+                      <p className="text-xs text-slate-500">
+                        Tidak ada wajah terdeteksi pada foto.
+                      </p>
+                    )}
+
+                    {(uploadResult.results ?? []).length > 0 && (
+                      <div className="space-y-2">
+                        {uploadResult.results!.map((r) => {
+                          const matched =
+                            r.status === 'matched' &&
+                            r.candidate_student_id != null &&
+                            r.candidate_student != null;
+                          return (
+                            <div
+                              key={r.id}
+                              className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                            >
+                              <div>
+                                {matched ? (
+                                  <>
+                                    <p className="font-semibold text-slate-900">
+                                      {r.candidate_student!.name}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500 font-mono">
+                                      {r.candidate_student!.nim}
+                                    </p>
+                                  </>
+                                ) : (
+                                  <p className="font-medium text-amber-700">Wajah tidak dikenali</p>
+                                )}
+                              </div>
+                              <div className="text-right">
+                                {matched ? (
+                                  <span className="inline-flex rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                    {Math.round((r.similarity_score ?? 0) * 100)}% cocok
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600">
+                                    {r.similarity_score != null
+                                      ? `${Math.round(r.similarity_score * 100)}%`
+                                      : '—'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {hasUploadMatched && !isUploadRecorded && (
+                      <button
+                        type="button"
+                        onClick={handleRecordUpload}
+                        disabled={uploadRecording}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        {uploadRecording ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Mencatat Kehadiran...
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="h-4 w-4" />
+                            Catat Kehadiran
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {isUploadRecorded && (
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                          <CheckCircle2 className="h-4 w-4" />
+                          Kehadiran tercatat:
+                        </div>
+                        {(uploadResult.attendance_records ?? []).map((d) => (
+                          <div key={d.id} className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-900">
+                              {d.student?.name || `Student #${d.student_id}`}
+                              {d.student?.nim ? ` (${d.student.nim})` : ''}
+                            </span>
+                            <span
+                              className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                d.status === 'present' || d.status === 'Hadir'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : d.status === 'late' || d.status === 'Terlambat'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {d.status === 'present' || d.status === 'Hadir'
+                                ? 'Hadir'
+                                : d.status === 'late' || d.status === 'Terlambat'
+                                  ? 'Terlambat'
+                                  : d.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -741,22 +1035,40 @@ export function RecognitionPage() {
               </div>
               <span
                 className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  cameraActive
+                  isWebcamLive
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    : photoMode === 'upload'
+                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                      : 'bg-slate-100 text-slate-500 border border-slate-200'
                 }`}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    cameraActive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    isWebcamLive
+                      ? 'bg-emerald-500 animate-pulse'
+                      : photoMode === 'upload'
+                        ? 'bg-indigo-500'
+                        : 'bg-slate-400'
                   }`}
                 />
-                {cameraActive ? 'Live' : 'Standby'}
+                {isWebcamLive ? 'Live' : photoMode === 'upload' ? 'Upload' : 'Standby'}
               </span>
             </div>
 
             <div className="flex-1 flex flex-col items-center justify-center py-4 text-center">
-              {!cameraActive ? (
+              {photoMode === 'upload' ? (
+                <div className="space-y-3 max-w-xs">
+                  <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-indigo-200 bg-indigo-50 text-indigo-600">
+                    <Upload className="h-8 w-8" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-900">Mode Upload Foto</p>
+                  <p className="text-xs text-slate-500">
+                    Pilih foto di panel kiri, lalu klik{' '}
+                    <span className="font-semibold text-indigo-600">Proses &amp; Kenali Wajah</span>{' '}
+                    untuk melihat hasil pengenalan.
+                  </p>
+                </div>
+              ) : !isWebcamLive ? (
                 <div className="space-y-3 max-w-xs">
                   <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 text-indigo-600">
                     <ScanFace className="h-8 w-8" />
@@ -879,8 +1191,17 @@ export function RecognitionPage() {
             </div>
 
             <div className="border-t border-slate-100 pt-3 text-[11px] text-slate-500 flex items-center justify-between">
-              <span>Ambang stabilitas</span>
-              <span className="font-mono font-semibold text-indigo-600">5 detik • Auto-Record</span>
+              {photoMode === 'upload' ? (
+                <>
+                  <span>Mode upload foto</span>
+                  <span className="font-mono font-semibold text-indigo-600">Single-shot • Manual</span>
+                </>
+              ) : (
+                <>
+                  <span>Ambang stabilitas</span>
+                  <span className="font-mono font-semibold text-indigo-600">5 detik • Auto-Record</span>
+                </>
+              )}
             </div>
           </div>
         </div>

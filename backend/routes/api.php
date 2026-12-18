@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\ClassScheduleController;
 use App\Http\Controllers\Api\AttendanceSessionController;
 use App\Http\Controllers\Api\RecognitionController;
 use App\Http\Controllers\Api\ReportController;
+use App\Http\Controllers\Api\DatasetController;
 
 Route::post('/auth/login', [AuthController::class, 'login']);
 
@@ -85,5 +86,24 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/reports/summary', [ReportController::class, 'summary']);
         Route::get('/reports/export', [ReportController::class, 'export']);
         Route::get('/analytics/dashboard', [ReportController::class, 'summary']);
+
+        // Dataset
+        Route::get('/datasets', [DatasetController::class, 'index']);
+        Route::post('/datasets', [DatasetController::class, 'store']);
+
+        // User management (admin only)
+        Route::middleware('role:admin')->group(function () {
+            Route::get('/users', [AuthController::class, 'index']);
+            Route::post('/auth/register', [AuthController::class, 'register']);
+        });
+
+        // User management (admin only)
+        Route::middleware('role:admin')->group(function () {
+            Route::get('/users', [AuthController::class, 'index']);
+            Route::post('/auth/register', [AuthController::class, 'register']);
+            Route::get('/users/{user}', [AuthController::class, 'show']);
+            Route::match(['put', 'patch'], '/users/{user}', [AuthController::class, 'update']);
+            Route::delete('/users/{user}', [AuthController::class, 'destroy']);
+        });
     });
 });

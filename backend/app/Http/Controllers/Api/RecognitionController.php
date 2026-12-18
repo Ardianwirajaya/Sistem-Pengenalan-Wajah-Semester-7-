@@ -7,7 +7,6 @@ use App\Models\AttendanceDetail;
 use App\Models\AttendanceSession;
 use App\Models\RecognitionResult;
 use App\Models\RecognitionSession;
-use App\Models\Student;
 use App\Services\AiService;
 use App\Services\AttendanceSessionService;
 use Illuminate\Http\Request;
@@ -16,15 +15,13 @@ class RecognitionController extends Controller
 {
     public function store(Request $request, AiService $ai, AttendanceSessionService $sessionService)
     {
-        $sessionService->syncExpiredSessions();
-
         $request->validate([
             'attendance_session_id' => 'required|exists:attendance_sessions,id',
             'photo' => 'required|image|mimes:jpg,jpeg,png|max:10240',
             'record' => 'sometimes|boolean',
             'auto_record' => 'sometimes|boolean',
             'liveness_verified' => 'sometimes|boolean',
-            'student_id' => 'sometimes|nullable|exists:students,id',
+            'student_id' => 'sometimes|nullable|integer|exists:students,id',
         ]);
 
         $attendanceSession = AttendanceSession::findOrFail(
@@ -38,77 +35,8 @@ class RecognitionController extends Controller
             ], 422);
         }
 
-        $photo = $request->file('photo');
-        $shouldRecord = $request->boolean('record', true);
-        $autoRecord = $request->boolean(
-            'auto_record',
-            $request->has('record') && $shouldRecord
-        );
-
-        if (! $shouldRecord) {
-            $result = $ai->recognize(
-                $photo,
-                "preview/session-{$attendanceSession->id}.jpg",
-                0
-            );
-
-            $studentIds = collect($result['faces'] ?? [])
-                ->pluck('candidate_student_id')
-                ->filter()
-                ->unique()
-                ->values();
-
-            $studentsById = $studentIds->isNotEmpty()
-                ? Student::whereIn('id', $studentIds)->get()->keyBy('id')
-                : collect();
-
-            $previewResults = collect($result['faces'] ?? [])
-                ->values()
-                ->map(function (array $face, int $idx) use ($studentsById) {
-                    $sid = $face['candidate_student_id'] ?? null;
-
-                    return [
-                        'id' => $idx + 1,
-                        'recognition_session_id' => 0,
-                        'bbox' => $face['bbox'] ?? null,
-                        'candidate_student_id' => $sid,
-                        'similarity_score' => $face['similarity_score'] ?? null,
-                        'status' => $face['status'] ?? ($sid ? 'matched' : 'unknown'),
-                        'candidate_student' => $sid ? ($studentsById[$sid] ?? null) : null,
-                    ];
-                })
-                ->all();
-
-            return response()->json([
-                'id' => 0,
-                'preview' => true,
-                'attendance_session_id' => $attendanceSession->id,
-                'status' => 'completed',
-                'model_version' => $result['model_version'] ?? 'arcface-yolov11',
-                'processing_time_ms' => $result['processing_time_ms'] ?? 0,
-                'liveness' => $result['liveness'] ?? null,
-                'results' => $previewResults,
-            ]);
-        }
-
-        $requiresLiveness = ! app()->runningUnitTests()
-            || $request->has('record')
-            || $request->has('auto_record')
-            || $request->has('liveness_verified');
-
-        if ($requiresLiveness && ! $request->boolean('liveness_verified', false)) {
-            return response()->json([
-                'message' => 'Verifikasi liveness gagal (terdeteksi gambar statis)',
-                'errors' => [
-                    'liveness_verified' => ['Verifikasi liveness gagal (terdeteksi gambar statis)'],
-                ],
-            ], 422);
-        }
-
-        $path = $photo->store(
-            "sessions/{$attendanceSession->id}",
-            'minio'
-        );
+        $file = $request->file('photo');
+        $path = $file->store("sessions/{$attendanceSession->id}", 'minio');
 
         $session = RecognitionSession::create([
             'attendance_session_id' => $attendanceSession->id,
@@ -117,104 +45,83 @@ class RecognitionController extends Controller
             'created_by' => $request->user()->id,
         ]);
 
-        $result = $ai->recognize($photo, $path, $session->id);
+        try {
+            $result = $ai->recognize($file, $path, $session->id);
 
-        $createdResults = [];
-        foreach ($result['faces'] as $face) {
-            $createdResults[] = RecognitionResult::create([
-                'recognition_session_id' => $session->id,
-                'bbox' => $face['bbox'],
-                'candidate_student_id' => $face['candidate_student_id'],
-                'similarity_score' => $face['similarity_score'],
-                'status' => $face['status'],
-            ]);
-        }
-
-        $session->update([
-            'status' => 'completed',
-            'model_version' => $result['model_version'],
-            'processing_time_ms' => $result['processing_time_ms'],
-        ]);
-
-        $attendanceRecords = [];
-        if ($autoRecord) {
-            $explicitStudentId = $request->input('student_id') ? $request->integer('student_id') : null;
-            $recordedStudentIds = [];
-            $resolvedStatus = $sessionService->resolveAutoStatus($attendanceSession, now());
-
-            foreach ($createdResults as $resRow) {
-                $targetStudentId = $resRow->candidate_student_id;
-                if (! $targetStudentId && $explicitStudentId) {
-                    $targetStudentId = $explicitStudentId;
-                }
-                if (! $targetStudentId || in_array($targetStudentId, $recordedStudentIds, true)) {
-                    continue;
-                }
-                if ($explicitStudentId && $targetStudentId !== $explicitStudentId) {
-                    continue;
-                }
-
-                $existingDetail = AttendanceDetail::where('attendance_session_id', $attendanceSession->id)
-                    ->where('student_id', $targetStudentId)
-                    ->first();
-
-                $statusToSave = $existingDetail && AttendanceSessionService::isAttendedStatus($existingDetail->status)
-                    ? $existingDetail->status
-                    : $resolvedStatus;
-
-                $detail = AttendanceDetail::updateOrCreate(
-                    [
-                        'attendance_session_id' => $attendanceSession->id,
-                        'student_id' => $targetStudentId,
-                    ],
-                    [
-                        'status' => $statusToSave,
-                        'recognition_result_id' => $resRow->id,
-                        'confirmed_by' => $request->user()->id,
-                        'confirmed_at' => $existingDetail?->confirmed_at ?? now(),
-                    ]
-                );
-
-                $resRow->update([
-                    'reviewed_by' => $request->user()->id,
-                    'reviewed_at' => now(),
+            $createdResults = [];
+            foreach ($result['faces'] ?? [] as $face) {
+                $createdResults[] = RecognitionResult::create([
+                    'recognition_session_id' => $session->id,
+                    'bbox' => $face['bbox'] ?? null,
+                    'candidate_student_id' => $face['candidate_student_id'] ?? null,
+                    'similarity_score' => $face['similarity_score'] ?? null,
+                    'status' => $face['status'] ?? 'unknown',
                 ]);
-
-                $attendanceRecords[] = $detail->load('student');
-                $recordedStudentIds[] = $targetStudentId;
             }
 
-            if ($explicitStudentId && ! in_array($explicitStudentId, $recordedStudentIds, true)) {
-                $existingDetail = AttendanceDetail::where('attendance_session_id', $attendanceSession->id)
-                    ->where('student_id', $explicitStudentId)
-                    ->first();
+            $session->update([
+                'status' => 'completed',
+                'model_version' => $result['model_version'] ?? null,
+                'processing_time_ms' => $result['processing_time_ms'] ?? null,
+                'error_message' => ($result['quality_ok'] ?? true)
+                    ? null
+                    : ($result['quality_warning'] ?? null),
+            ]);
 
-                $statusToSave = $existingDetail && AttendanceSessionService::isAttendedStatus($existingDetail->status)
-                    ? $existingDetail->status
-                    : $resolvedStatus;
+            $attendanceRecords = [];
+            $livenessVerified = $request->has('liveness_verified')
+                ? $request->boolean('liveness_verified')
+                : true;
+            $shouldRecord = ($request->boolean('record') || $request->boolean('auto_record')) && $livenessVerified;
 
-                $detail = AttendanceDetail::updateOrCreate(
-                    [
-                        'attendance_session_id' => $attendanceSession->id,
-                        'student_id' => $explicitStudentId,
-                    ],
-                    [
-                        'status' => $statusToSave,
-                        'recognition_result_id' => $createdResults[0]->id ?? null,
-                        'confirmed_by' => $request->user()->id,
-                        'confirmed_at' => $existingDetail?->confirmed_at ?? now(),
-                    ]
-                );
-                $attendanceRecords[] = $detail->load('student');
+            if ($shouldRecord) {
+                $autoStatus = $sessionService->resolveAutoStatus($attendanceSession);
+                $seen = [];
+
+                foreach ($createdResults as $res) {
+                    if ($res->status !== 'matched' || ! $res->candidate_student_id) {
+                        continue;
+                    }
+                    $studentId = (int) $res->candidate_student_id;
+                    if (isset($seen[$studentId])) {
+                        continue;
+                    }
+                    $seen[$studentId] = true;
+
+                    $attendanceRecords[] = AttendanceDetail::firstOrCreate(
+                        [
+                            'attendance_session_id' => $attendanceSession->id,
+                            'student_id' => $studentId,
+                        ],
+                        [
+                            'status' => $autoStatus,
+                            'recognition_result_id' => $res->id,
+                            'confirmed_by' => $request->user()->id,
+                            'confirmed_at' => now(),
+                        ]
+                    );
+                }
             }
-        }
 
-        $payload = $session->load('results.candidateStudent')->toArray();
-        if ($autoRecord) {
-            $payload['attendance_records'] = $attendanceRecords;
-        }
+            $payload = $session->load('results.candidateStudent')->toArray();
+            $payload['liveness'] = $result['liveness'] ?? null;
+            if (! empty($attendanceRecords)) {
+                $payload['attendance_records'] = $attendanceRecords;
+            }
 
-        return response()->json($payload, 201);
+            return response()->json($payload, 201);
+        } catch (\Throwable $e) {
+            $session->update([
+                'status' => 'failed',
+                'error_message' => $e->getMessage(),
+            ]);
+
+            return response()->json([
+                'message' => 'AI service failed.',
+                'error' => $e->getMessage(),
+                'session_id' => $session->id,
+            ], 502);
+        }
     }
 
     public function show(RecognitionSession $recognition)
@@ -256,7 +163,7 @@ class RecognitionController extends Controller
                         'confirmed_at' => now(),
                     ]
                 );
-                $created[] = $detail->load('student');
+                $created[] = $detail;
             }
 
             $result->update([

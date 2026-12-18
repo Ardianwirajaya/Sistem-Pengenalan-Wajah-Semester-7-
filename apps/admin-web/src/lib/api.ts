@@ -260,6 +260,48 @@ export const api = {
     return request<{ message: string }>('/auth/logout', { method: 'POST' });
   },
 
+  getUsers(search?: string): Promise<AuthUser[]> {
+    return request<AuthUser[]>(`/users${buildQuery({ search })}`);
+  },
+
+  registerUser(payload: {
+    name: string;
+    email: string;
+    password: string;
+    password_confirmation: string;
+    role: 'admin' | 'dosen';
+    is_active?: boolean;
+  }): Promise<{ message: string; user: AuthUser }> {
+    return request<{ message: string; user: AuthUser }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+  getUser(id: number): Promise<AuthUser> {
+    return request<AuthUser>(`/users/${id}`);
+  },
+
+  updateUser(
+    id: number,
+    payload: Partial<{
+      name: string;
+      email: string;
+      role: 'admin' | 'dosen';
+      is_active: boolean;
+      password: string;
+      password_confirmation: string;
+    }>
+  ): Promise<{ message: string; user: AuthUser }> {
+    return request<{ message: string; user: AuthUser }>(`/users/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteUser(id: number): Promise<{ message: string }> {
+    return request<{ message: string }>(`/users/${id}`, { method: 'DELETE' });
+  },
+  
   // Student Self-Service Portal
   getStudentMyAttendance(): Promise<StudentPortalResponse> {
     return request<StudentPortalResponse>('/student/me/attendance');

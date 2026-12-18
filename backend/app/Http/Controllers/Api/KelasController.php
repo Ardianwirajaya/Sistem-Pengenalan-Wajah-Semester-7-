@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AttendanceSession;
 use App\Models\Kelas;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class KelasController extends Controller
 {
@@ -92,14 +93,9 @@ class KelasController extends Controller
     public function destroy(Kelas $kelas)
     {
         $scheduleIds = $kelas->schedules()->pluck('id');
-
-        if (AttendanceSession::whereIn('class_schedule_id', $scheduleIds)->exists()) {
-            return response()->json([
-                'message' => 'Cannot delete class: attendance sessions exist for its schedules.',
-                'errors' => ['class' => ['Cannot delete class: attendance sessions exist for its schedules.']],
-            ], 422);
-        }
-
+        AttendanceSession::whereIn('class_schedule_id', $scheduleIds)->delete();
+        DB::table('class_student')->where('class_id', $kelas->id)->delete();
+        $kelas->schedules()->delete();
         $kelas->delete();
 
         return response()->json(['message' => 'Class deleted.']);

@@ -7,14 +7,13 @@ use App\Models\Student;
 use App\Models\StudentFace;
 use App\Services\AiService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class StudentFaceController extends Controller
 {
     public function store(Request $request, Student $student, AiService $ai)
     {
-        $this->authorizeAccess($request, $student);
-
         $request->validate([
             'photo' => 'required|image|mimes:jpg,jpeg,png|max:5120',
             'is_primary' => 'sometimes|boolean',
@@ -24,24 +23,34 @@ class StudentFaceController extends Controller
             $student->faces()->update(['is_primary' => false]);
         }
 
-        $photo = $request->file('photo');
-        $path = $photo->store("students/{$student->id}/faces", 'minio');
-        $aiData = $ai->registerFace($photo, $student->id, $student->name, $student->nim);
+        $file = $request->file('photo');
+        $path = $file->store("students/{$student->id}/faces", 'minio');
 
         $face = $student->faces()->create([
             'object_key' => $path,
-            'embedding' => $aiData['embedding'] ?? null,
-            'model_version' => $aiData['model_version'] ?? null,
+            'embedding' => null,
+            'model_version' => null,
             'is_primary' => $request->boolean('is_primary', false),
         ]);
+
+        try {
+            $result = $ai->registerFace($file, $student->id, $student->name, $student->nim);
+            if ($result && ! empty($result['embedding'])) {
+                DB::statement(
+                    'UPDATE student_faces SET embedding = CAST(? AS vector), model_version = ? WHERE id = ?',
+                    [$result['embedding'], $result['model_version'] ?? null, $face->id]
+                );
+                $face->refresh();
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return response()->json($this->faceWithUrl($face), 201);
     }
 
-    public function index(Request $request, Student $student)
+    public function index(Student $student)
     {
-        $this->authorizeAccess($request, $student);
-
         $faces = $student->faces()
             ->orderByDesc('is_primary')
             ->orderByDesc('id')
@@ -50,39 +59,25 @@ class StudentFaceController extends Controller
         return $faces->map(fn ($face) => $this->faceWithUrl($face));
     }
 
-    public function show(Request $request, StudentFace $studentFace)
+    public function show(StudentFace $studentFace)
     {
-        $this->authorizeAccess($request, $studentFace->student);
-
         return $this->faceWithUrl($studentFace);
     }
 
-    public function url(Request $request, StudentFace $studentFace)
+    public function url(StudentFace $studentFace)
     {
-        $this->authorizeAccess($request, $studentFace->student);
-
         return response()->json([
             'url' => $this->signedUrl($studentFace->object_key),
             'expires_in_seconds' => 900,
         ]);
     }
 
-    public function destroy(Request $request, StudentFace $studentFace)
+    public function destroy(StudentFace $studentFace)
     {
-        $this->authorizeAccess($request, $studentFace->student);
-
         Storage::disk('minio')->delete($studentFace->object_key);
         $studentFace->delete();
 
         return response()->json(['message' => 'Face deleted.']);
-    }
-
-    private function authorizeAccess(Request $request, Student $student): void
-    {
-        $user = $request->user();
-        if ($user && $user->role === 'mahasiswa' && $student->user_id !== $user->id) {
-            abort(403, 'Anda hanya dapat mengelola foto wajah milik Anda sendiri.');
-        }
     }
 
     private function faceWithUrl(StudentFace $face): array

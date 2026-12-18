@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   api,
   clearStoredAuth,
@@ -20,6 +21,8 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const queryClient = useQueryClient();
+
   const [token, setToken] = useState<string | null>(() => getStoredToken());
   const [user, setUser] = useState<AuthUser | null>(() => getStoredUser());
   const [loading, setLoading] = useState<boolean>(() => Boolean(getStoredToken()));
@@ -28,31 +31,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     clearStoredAuth();
     setToken(null);
     setUser(null);
-  }, []);
+    queryClient.clear(); // drop every cached query from the previous user
+  }, [queryClient]);
 
   useEffect(() => {
     onUnauthorized(forceLogout);
   }, [forceLogout]);
 
+  // Re-validate whenever the token changes (not only on mount).
+  // `cancelled` prevents an old in-flight /me from overwriting a newer login.
   useEffect(() => {
-    const existingToken = getStoredToken();
-    if (!existingToken) {
+    if (!token) {
       setLoading(false);
       return;
     }
 
     let cancelled = false;
+
     api
       .me()
       .then((me) => {
         if (!cancelled) {
           setUser(me);
-          setStoredAuth(existingToken, me);
+          setStoredAuth(token, me);
         }
       })
       .catch(() => {
-        // Keep session cleared only on 401 (handled by onUnauthorized),
-        // if backend is temporarily unreachable keep token so user sees connection alert
+        // 401 goes through onUnauthorized -> forceLogout
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -61,15 +66,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [token]);
 
-  const login = useCallback(async (identifier: string, password: string) => {
-    const res = await api.login(identifier, password);
-    setStoredAuth(res.token, res.user);
-    setToken(res.token);
-    setUser(res.user);
-    return res.user;
-  }, []);
+  const login = useCallback(
+    async (identifier: string, password: string) => {
+      const res = await api.login(identifier, password);
+      queryClient.clear(); // belt-and-suspenders: never let old user's data survive a switch
+      setStoredAuth(res.token, res.user);
+      setToken(res.token);
+      setUser(res.user);
+      return res.user;
+    },
+    [queryClient]
+  );
 
   const logout = useCallback(async () => {
     try {
