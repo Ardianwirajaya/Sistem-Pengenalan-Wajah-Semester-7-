@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -12,21 +12,23 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import {
   createStudent,
   deleteStudent,
   deleteStudentFace,
+  getStudent,
   getStudentFaces,
   getStudents,
   refreshStudentFaceUrl,
   updateStudent,
   uploadStudentFace,
-  type PaginatedResponse,
   type Student,
   type StudentFace,
 } from '../api/client';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { confirmAction, formatError, pickImageAsset } from '../utils/media';
 
 export function StudentsScreen({
@@ -34,6 +36,7 @@ export function StudentsScreen({
 }: {
   initialSegment?: 'list' | 'register';
 }) {
+  const queryClient = useQueryClient();
   const [segment, setSegment] = useState<'list' | 'register'>(initialSegment);
 
   useEffect(() => {
@@ -41,22 +44,18 @@ export function StudentsScreen({
   }, [initialSegment]);
 
   // --- Segment 1: Daftar Mahasiswa ---
-  const [studentsPage, setStudentsPage] = useState<PaginatedResponse<Student> | null>(null);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
   const [activeFilter, setActiveFilter] = useState<'all' | 'true' | 'false'>('all');
   const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
 
-  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
-  const [faces, setFaces] = useState<StudentFace[]>([]);
-  const [loadingFaces, setLoadingFaces] = useState(false);
+  const [selectedStudentId, setSelectedStudentId] = useState<number | null>(null);
+  const [selectedStudentPreview, setSelectedStudentPreview] = useState<Student | null>(null);
   const [confirmDeleteFaceId, setConfirmDeleteFaceId] = useState<number | null>(null);
 
   // Detail face upload state
   const [detailFaceAsset, setDetailFaceAsset] = useState<ImagePickerAsset | null>(null);
   const [detailIsPrimary, setDetailIsPrimary] = useState(true);
-  const [detailHasConsent, setDetailHasConsent] = useState(false);
 
   // Create / Edit student modal state
   const [formOpen, setFormOpen] = useState(false);
@@ -70,109 +69,91 @@ export function StudentsScreen({
   // --- Segment 2: Registrasi Wajah Cepat (RegisterFacePage parity) ---
   const [regMode, setRegMode] = useState<'existing' | 'new'>('existing');
   const [regSearch, setRegSearch] = useState('');
-  const [regStudents, setRegStudents] = useState<Student[]>([]);
+  const debouncedRegSearch = useDebouncedValue(regSearch, 300);
   const [regSelectedStudentId, setRegSelectedStudentId] = useState<number | null>(null);
-  const [regLoadingStudents, setRegLoadingStudents] = useState(false);
   const [regNim, setRegNim] = useState('');
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regProgramStudy, setRegProgramStudy] = useState('Informatika');
   const [regAsset, setRegAsset] = useState<ImagePickerAsset | null>(null);
   const [regIsPrimary, setRegIsPrimary] = useState(true);
-  const [regFaces, setRegFaces] = useState<StudentFace[]>([]);
-  const [regLoadingFaces, setRegLoadingFaces] = useState(false);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadStudents = useCallback(async () => {
-    try {
-      setError(null);
-      const res = await getStudents({
-        search: search.trim() || undefined,
+  const studentsQuery = useQuery({
+    queryKey: ['students', 'list', debouncedSearch, activeFilter, page],
+    queryFn: () =>
+      getStudents({
+        search: debouncedSearch.trim() || undefined,
         is_active: activeFilter === 'all' ? undefined : activeFilter,
         per_page: 10,
         page,
-      });
-      setStudentsPage(res);
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [search, activeFilter, page]);
+      }),
+  });
+
+  const regStudentsQuery = useQuery({
+    queryKey: ['students', 'picker', debouncedRegSearch],
+    queryFn: () => getStudents({ search: debouncedRegSearch.trim() || undefined, per_page: 50 }),
+    enabled: segment === 'register',
+  });
+
+  const detailQuery = useQuery({
+    queryKey: ['students', 'detail', selectedStudentId],
+    queryFn: async () => {
+      const [detail, faceList] = await Promise.all([
+        getStudent(selectedStudentId as number),
+        getStudentFaces(selectedStudentId as number),
+      ]);
+      return { detail, faces: faceList };
+    },
+    enabled: segment === 'list' && selectedStudentId !== null,
+  });
+
+  const regFacesQuery = useQuery({
+    queryKey: ['student-faces', regSelectedStudentId],
+    queryFn: () => getStudentFaces(regSelectedStudentId as number),
+    enabled: segment === 'register' && regMode === 'existing' && regSelectedStudentId !== null,
+  });
+
+  const studentsPage = studentsQuery.data ?? null;
+  const loading = studentsQuery.isPending;
+
+  const regStudents = regStudentsQuery.data?.data ?? [];
+  const regLoadingStudents = regStudentsQuery.isPending;
+
+  const selectedStudent = detailQuery.data?.detail ?? selectedStudentPreview;
+  const faces = detailQuery.data?.faces ?? [];
+  const loadingFaces = selectedStudentId !== null && detailQuery.isPending;
+
+  const regFaces = regFacesQuery.data ?? [];
+  const regLoadingFaces = regSelectedStudentId !== null && regFacesQuery.isPending;
+
+  const queryErr =
+    studentsQuery.error ??
+    regStudentsQuery.error ??
+    detailQuery.error ??
+    regFacesQuery.error;
+  const fetchError =
+    queryErr instanceof Error ? queryErr.message : queryErr ? 'Gagal memuat data mahasiswa.' : null;
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadStudents();
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [loadStudents]);
+    const list = regStudentsQuery.data?.data;
+    if (!list) return;
+    setRegSelectedStudentId((prev) => {
+      if (prev && list.some((s) => s.id === prev)) return prev;
+      return list[0]?.id ?? null;
+    });
+  }, [regStudentsQuery.data]);
 
-  const loadRegStudents = useCallback(async (q = '') => {
-    setRegLoadingStudents(true);
-    try {
-      const res = await getStudents({ search: q.trim() || undefined, per_page: 50 });
-      setRegStudents(res.data);
-      setRegSelectedStudentId((prev) => {
-        if (prev && res.data.some((s) => s.id === prev)) return prev;
-        return res.data[0]?.id ?? null;
-      });
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setRegLoadingStudents(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (segment === 'register') {
-      const timer = setTimeout(() => {
-        loadRegStudents(regSearch);
-      }, 200);
-      return () => clearTimeout(timer);
-    }
-    return undefined;
-  }, [segment, regSearch, loadRegStudents]);
-
-  const loadRegFaces = useCallback(async (studentId: number) => {
-    setRegLoadingFaces(true);
-    try {
-      const list = await getStudentFaces(studentId);
-      setRegFaces(list);
-    } catch {
-      setRegFaces([]);
-    } finally {
-      setRegLoadingFaces(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (segment === 'register' && regMode === 'existing' && regSelectedStudentId) {
-      loadRegFaces(regSelectedStudentId);
-    } else {
-      setRegFaces([]);
-    }
-  }, [segment, regMode, regSelectedStudentId, loadRegFaces]);
-
-  async function openStudentDetail(student: Student) {
-    setSelectedStudent(student);
+  function openStudentDetail(student: Student) {
+    setSelectedStudentPreview(student);
+    setSelectedStudentId(student.id);
     setDetailFaceAsset(null);
-    setDetailHasConsent(false);
     setConfirmDeleteFaceId(null);
     setError(null);
     setNotice(null);
-    setLoadingFaces(true);
-    try {
-      const list = await getStudentFaces(student.id);
-      setFaces(list);
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setLoadingFaces(false);
-    }
   }
 
   function openCreateModal() {
@@ -214,8 +195,8 @@ export function StudentsScreen({
       };
       if (editingId !== null) {
         const updated = await updateStudent(editingId, payload);
-        if (selectedStudent?.id === editingId) {
-          setSelectedStudent(updated);
+        if (selectedStudentId === editingId) {
+          setSelectedStudentPreview(updated);
         }
         setNotice('Data mahasiswa berhasil diperbarui.');
       } else {
@@ -223,7 +204,7 @@ export function StudentsScreen({
         setNotice('Mahasiswa baru berhasil ditambahkan (akun NPM otomatis dibuat).');
       }
       setFormOpen(false);
-      loadStudents();
+      await queryClient.invalidateQueries({ queryKey: ['students'] });
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -241,11 +222,12 @@ export function StudentsScreen({
         setNotice(null);
         try {
           await deleteStudent(student.id);
-          if (selectedStudent?.id === student.id) {
-            setSelectedStudent(null);
+          if (selectedStudentId === student.id) {
+            setSelectedStudentId(null);
+            setSelectedStudentPreview(null);
           }
           setNotice(`Mahasiswa ${student.name} berhasil dihapus.`);
-          loadStudents();
+          await queryClient.invalidateQueries({ queryKey: ['students'] });
         } catch (err) {
           setError(formatError(err));
         } finally {
@@ -260,9 +242,9 @@ export function StudentsScreen({
     setError(null);
     try {
       const updated = await updateStudent(student.id, { is_active: !student.is_active });
-      setSelectedStudent(updated);
+      setSelectedStudentPreview(updated);
       setNotice(`Status mahasiswa diubah menjadi ${updated.is_active ? 'AKTIF' : 'NONAKTIF'}.`);
-      loadStudents();
+      await queryClient.invalidateQueries({ queryKey: ['students'] });
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -285,20 +267,17 @@ export function StudentsScreen({
 
   async function handleUploadDetailFace() {
     if (!selectedStudent || !detailFaceAsset) return;
-    if (!detailHasConsent) {
-      setError('Persetujuan biometrik eksplisit mahasiswa wajib dicentang sebelum mengunggah foto wajah.');
-      return;
-    }
     setBusy('upload-face');
     setError(null);
     setNotice(null);
     try {
       await uploadStudentFace(selectedStudent.id, detailFaceAsset, detailIsPrimary);
-      const updatedFaces = await getStudentFaces(selectedStudent.id);
-      setFaces(updatedFaces);
       setDetailFaceAsset(null);
-      setDetailHasConsent(false);
       setNotice('Foto wajah berhasil didaftarkan & disinkronkan ke AI Service!');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['students', 'detail', selectedStudent.id] }),
+        queryClient.invalidateQueries({ queryKey: ['student-faces', selectedStudent.id] }),
+      ]);
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -330,7 +309,6 @@ export function StudentsScreen({
           is_active: true,
         });
         targetStudentId = created.id;
-        setRegStudents((prev) => [created, ...prev]);
         setRegSelectedStudentId(created.id);
         setRegMode('existing');
         setRegNim('');
@@ -345,8 +323,10 @@ export function StudentsScreen({
       await uploadStudentFace(targetStudentId, regAsset, regIsPrimary);
       setNotice('Foto wajah berhasil didaftarkan & disinkronkan ke AI Service!');
       setRegAsset(null);
-      await loadRegFaces(targetStudentId);
-      loadStudents();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['students'] }),
+        queryClient.invalidateQueries({ queryKey: ['student-faces', targetStudentId] }),
+      ]);
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -359,9 +339,18 @@ export function StudentsScreen({
     setError(null);
     try {
       const { url } = await refreshStudentFaceUrl(faceId);
-      const updater = (prev: StudentFace[]) => prev.map((f) => (f.id === faceId ? { ...f, url } : f));
-      if (target === 'detail') setFaces(updater);
-      else setRegFaces(updater);
+      if (target === 'detail' && selectedStudentId !== null) {
+        queryClient.setQueryData<{ detail: Student; faces: StudentFace[] }>(
+          ['students', 'detail', selectedStudentId],
+          (old) =>
+            old ? { ...old, faces: old.faces.map((f) => (f.id === faceId ? { ...f, url } : f)) } : old,
+        );
+      } else if (target === 'register' && regSelectedStudentId !== null) {
+        queryClient.setQueryData<StudentFace[]>(
+          ['student-faces', regSelectedStudentId],
+          (old) => (old ? old.map((f) => (f.id === faceId ? { ...f, url } : f)) : old),
+        );
+      }
       setNotice('Signed URL foto berhasil diperbarui.');
     } catch (err) {
       setError(formatError(err));
@@ -375,11 +364,13 @@ export function StudentsScreen({
     setError(null);
     try {
       await deleteStudentFace(faceId);
-      const updater = (prev: StudentFace[]) => prev.filter((f) => f.id !== faceId);
-      if (target === 'detail') setFaces(updater);
-      else setRegFaces(updater);
       setConfirmDeleteFaceId(null);
       setNotice('Foto wajah berhasil dihapus.');
+      const studentId = target === 'detail' ? selectedStudentId : regSelectedStudentId;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['students', 'detail', studentId] }),
+        queryClient.invalidateQueries({ queryKey: ['student-faces', studentId] }),
+      ]);
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -449,14 +440,20 @@ export function StudentsScreen({
   );
 
   // --- Detail View ---
-  if (segment === 'list' && selectedStudent) {
+  if (segment === 'list' && selectedStudentId !== null && selectedStudent) {
     return (
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Pressable onPress={() => setSelectedStudent(null)} style={styles.backBtn}>
+        <Pressable
+          onPress={() => {
+            setSelectedStudentId(null);
+            setSelectedStudentPreview(null);
+          }}
+          style={styles.backBtn}
+        >
           <Text style={styles.backBtnText}>← Kembali ke Daftar Mahasiswa</Text>
         </Pressable>
 
-        <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+        <Banner message={error ?? fetchError} tone="error" onDismiss={() => setError(null)} />
         <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
 
         <Card>
@@ -521,18 +518,9 @@ export function StudentsScreen({
             <Switch value={detailIsPrimary} onValueChange={setDetailIsPrimary} />
           </View>
 
-          <Pressable onPress={() => setDetailHasConsent((v) => !v)} style={styles.consentRow}>
-            <View style={[styles.checkbox, detailHasConsent && styles.checkboxChecked]}>
-              {detailHasConsent ? <Text style={styles.checkMark}>✓</Text> : null}
-            </View>
-            <Text style={styles.consentText}>
-              Mahasiswa telah memberikan persetujuan eksplisit atas pengambilan dan penyimpanan data biometrik wajahnya.
-            </Text>
-          </Pressable>
-
           <ActionButton
             title="Unggah & Sinkronkan Wajah"
-            disabled={!detailFaceAsset || !detailHasConsent}
+            disabled={!detailFaceAsset}
             loading={busy === 'upload-face'}
             onPress={handleUploadDetailFace}
             style={styles.saveBtn}
@@ -618,11 +606,12 @@ export function StudentsScreen({
       contentContainerStyle={styles.scroll}
       refreshControl={
         <RefreshControl
-          refreshing={refreshing}
+          refreshing={
+            segment === 'list' ? studentsQuery.isRefetching : regStudentsQuery.isRefetching
+          }
           onRefresh={() => {
-            setRefreshing(true);
-            if (segment === 'list') loadStudents();
-            else loadRegStudents(regSearch);
+            if (segment === 'list') studentsQuery.refetch();
+            else regStudentsQuery.refetch();
           }}
         />
       }
@@ -647,7 +636,7 @@ export function StudentsScreen({
         </Pressable>
       </View>
 
-      <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+      <Banner message={error ?? fetchError} tone="error" onDismiss={() => setError(null)} />
       <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
 
       {segment === 'list' ? (
@@ -893,7 +882,7 @@ export function StudentsScreen({
                 <Text style={styles.cardHeading}>
                   Galeri Foto Wajah ({regFaces.length})
                 </Text>
-                <Pressable onPress={() => loadRegFaces(regSelectedStudentId)}>
+                <Pressable onPress={() => regFacesQuery.refetch()}>
                   <Text style={styles.refreshLink}>Muat Ulang</Text>
                 </Pressable>
               </View>

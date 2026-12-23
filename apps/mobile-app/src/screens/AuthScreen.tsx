@@ -10,19 +10,19 @@ import {
   View,
 } from 'react-native';
 import {
-  AI_URL_PRESETS,
-  BASE_URL_PRESETS,
-  clearApiKey,
+  checkConnections,
   deriveDefaultAiUrl,
+  getAiUrlPresets,
   getApiConfig,
-  getUser,
-  login,
+  getBaseUrlPresets,
+  resetServerUrlsToDefault,
   saveAiServiceUrl,
-  saveApiKey,
   saveBaseUrl,
   USE_MOCK_API,
+  type ServiceStatus,
   type User,
 } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { ActionButton, Banner, COLORS, Card } from '../components/Ui';
 import { formatError } from '../utils/media';
 
@@ -33,7 +33,10 @@ const DEMO_ACCOUNTS = [
 ] as const;
 
 export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) => void }) {
+  const { login, loginWithToken } = useAuth();
   const initial = getApiConfig();
+  const baseUrlPresets = getBaseUrlPresets();
+  const aiUrlPresets = getAiUrlPresets();
   const [mode, setMode] = useState<'login' | 'token'>('login');
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
@@ -42,6 +45,8 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
   const [password, setPassword] = useState('');
   const [tokenInput, setTokenInput] = useState(initial.apiKey);
   const [loading, setLoading] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connStatus, setConnStatus] = useState<ServiceStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function persistServerUrls() {
@@ -49,6 +54,28 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
     const savedAi = await saveAiServiceUrl(aiServiceUrl || deriveDefaultAiUrl(savedBase));
     setBaseUrl(savedBase);
     setAiServiceUrl(savedAi);
+    return { savedBase, savedAi };
+  }
+
+  async function handleTestConnections() {
+    setTestingConn(true);
+    setError(null);
+    try {
+      const { savedBase, savedAi } = await persistServerUrls();
+      const status = await checkConnections(savedBase, savedAi);
+      setConnStatus(status);
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setTestingConn(false);
+    }
+  }
+
+  async function handleResetDefaultUrls() {
+    const defaults = await resetServerUrlsToDefault();
+    setBaseUrl(defaults.baseUrl);
+    setAiServiceUrl(defaults.aiServiceUrl);
+    setConnStatus(null);
   }
 
   async function handleLogin(targetIdentifier = identifier, targetPassword = password) {
@@ -60,8 +87,8 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
     setError(null);
     try {
       await persistServerUrls();
-      const res = await login(targetIdentifier.trim(), targetPassword);
-      onAuthenticated(res.user);
+      const loggedUser = await login(targetIdentifier.trim(), targetPassword);
+      onAuthenticated(loggedUser);
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -78,11 +105,9 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
     setError(null);
     try {
       await persistServerUrls();
-      await saveApiKey(tokenInput);
-      const user = await getUser();
-      onAuthenticated(user);
+      const loggedUser = await loginWithToken(tokenInput);
+      onAuthenticated(loggedUser);
     } catch (err) {
-      await clearApiKey();
       setError(formatError(err));
     } finally {
       setLoading(false);
@@ -268,7 +293,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
                 style={styles.input}
               />
               <View style={styles.presetRow}>
-                {BASE_URL_PRESETS.map((preset) => {
+                {baseUrlPresets.map((preset) => {
                   const active = baseUrl.trim().replace(/\/+$/, '') === preset.url;
                   return (
                     <Pressable
@@ -291,13 +316,13 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
               <TextInput
                 value={aiServiceUrl}
                 onChangeText={setAiServiceUrl}
-                placeholder="http://localhost:8001"
+                placeholder="http://127.0.0.1:8001"
                 autoCapitalize="none"
                 autoCorrect={false}
                 style={styles.input}
               />
               <View style={styles.presetRow}>
-                {AI_URL_PRESETS.map((preset) => {
+                {aiUrlPresets.map((preset) => {
                   const active = aiServiceUrl.trim().replace(/\/+$/, '') === preset.url;
                   return (
                     <Pressable
@@ -312,8 +337,57 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: User) 
                   );
                 })}
               </View>
+
+              <View style={styles.serverBtnRow}>
+                <ActionButton
+                  title="Uji Koneksi Backend & AI"
+                  variant="outline"
+                  loading={testingConn}
+                  onPress={handleTestConnections}
+                  style={styles.flex}
+                />
+                <ActionButton
+                  title="Reset Default"
+                  variant="outline"
+                  onPress={handleResetDefaultUrls}
+                  style={styles.resetBtn}
+                />
+              </View>
+
+              {connStatus ? (
+                <View style={styles.connBox}>
+                  <Text
+                    style={[
+                      styles.connText,
+                      { color: connStatus.backendOk ? COLORS.success : COLORS.danger },
+                    ]}
+                  >
+                    Backend:{' '}
+                    {connStatus.backendOk
+                      ? `OK (${connStatus.backendLatencyMs ?? 0} ms)`
+                      : 'OFFLINE'}{' '}
+                    — {connStatus.backendMessage}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.connText,
+                      {
+                        color:
+                          connStatus.aiMode === 'external'
+                            ? COLORS.success
+                            : connStatus.aiMode === 'mock-laravel'
+                              ? COLORS.warning
+                              : COLORS.danger,
+                      },
+                    ]}
+                  >
+                    AI Engine ({connStatus.aiMode}): {connStatus.aiMessage}
+                  </Text>
+                </View>
+              ) : null}
+
               <Text style={styles.hint}>
-                Untuk HP fisik (Expo Go), gunakan IP LAN laptop (mis. http://192.168.1.10:8000/api dan :8001).
+                Default otomatis menyesuaikan perangkat: Web pakai 127.0.0.1:8000, Expo Go di HP otomatis memakai IP LAN bundler.
               </Text>
             </View>
           ) : null}
@@ -529,5 +603,28 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
     paddingTop: 8,
+  },
+  serverBtnRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 6,
+    marginBottom: 8,
+  },
+  resetBtn: {
+    paddingHorizontal: 12,
+  },
+  connBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    padding: 10,
+    gap: 4,
+    marginBottom: 8,
+  },
+  connText: {
+    fontSize: 11,
+    fontWeight: '600',
+    lineHeight: 16,
   },
 });

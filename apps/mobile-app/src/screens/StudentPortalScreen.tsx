@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -11,16 +11,16 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ImagePickerAsset } from 'expo-image-picker';
 import {
   changeStudentPassword,
   getStudentMyAttendance,
-  logout,
   normalizeAttendanceStatus,
   uploadMyFace,
-  type StudentPortalResponse,
   type User,
 } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { AiStatusPill } from '../components/AiStatusPill';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
 import { formatDateTimeId, formatError, pickImageAsset } from '../utils/media';
@@ -34,10 +34,22 @@ export function StudentPortalScreen({
   onOpenSettings: () => void;
   onLoggedOut: () => void;
 }) {
-  const [portal, setPortal] = useState<StudentPortalResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const { logout } = useAuth();
+
+  const portalQuery = useQuery({
+    queryKey: ['student-me'],
+    queryFn: getStudentMyAttendance,
+  });
+
+  const portal = portalQuery.data ?? null;
+  const loading = portalQuery.isPending;
+  const fetchError =
+    portalQuery.error instanceof Error
+      ? portalQuery.error.message
+      : portalQuery.error
+        ? 'Gagal memuat data mahasiswa.'
+        : null;
 
   const [photoAsset, setPhotoAsset] = useState<ImagePickerAsset | null>(null);
   const [uploadingFace, setUploadingFace] = useState(false);
@@ -55,23 +67,6 @@ export function StudentPortalScreen({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
-
-  const loadPortal = useCallback(async () => {
-    setError(null);
-    try {
-      const data = await getStudentMyAttendance();
-      setPortal(data);
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadPortal();
-  }, [loadPortal]);
 
   async function handleLogout() {
     try {
@@ -104,7 +99,7 @@ export function StudentPortalScreen({
         text: 'Foto wajah berhasil diunggah & disinkronkan ke AI Service.',
       });
       setPhotoAsset(null);
-      await loadPortal();
+      await queryClient.invalidateQueries({ queryKey: ['student-me'] });
     } catch (err) {
       setFaceMessage({ type: 'error', text: formatError(err) });
     } finally {
@@ -199,15 +194,14 @@ export function StudentPortalScreen({
         contentContainerStyle={styles.scroll}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={portalQuery.isRefetching}
             onRefresh={() => {
-              setRefreshing(true);
-              loadPortal();
+              void portalQuery.refetch();
             }}
           />
         }
       >
-        <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+        <Banner message={fetchError} tone="error" />
 
         {loading && !portal ? (
           <View style={styles.loaderBox}>

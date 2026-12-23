@@ -1,19 +1,22 @@
 import React, { useState } from 'react';
 import { Platform, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
-  AI_URL_PRESETS,
-  BASE_URL_PRESETS,
+  checkConnections,
   deriveDefaultAiUrl,
   getAiHealth,
+  getAiUrlPresets,
   getApiConfig,
+  getBaseUrlPresets,
   getUser,
-  logout,
+  resetServerUrlsToDefault,
   saveAiServiceUrl,
   saveApiKey,
   saveBaseUrl,
   type AiHealthStatus,
+  type ServiceStatus,
   type User,
 } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
 import { formatError } from '../utils/media';
 
@@ -34,12 +37,16 @@ export function SettingsScreen({
   onLoggedOut: () => void;
   onBack?: () => void;
 }) {
+  const { logout } = useAuth();
   const initial = getApiConfig();
+  const baseUrlPresets = getBaseUrlPresets();
+  const aiUrlPresets = getAiUrlPresets();
   const [baseUrl, setBaseUrl] = useState(initial.baseUrl);
   const [aiServiceUrl, setAiServiceUrl] = useState(initial.aiServiceUrl);
   const [apiKeyInput, setApiKeyInput] = useState(initial.apiKey);
   const [showFullToken, setShowFullToken] = useState(false);
   const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
+  const [connStatus, setConnStatus] = useState<ServiceStatus | null>(null);
 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,12 +66,17 @@ export function SettingsScreen({
       await saveApiKey(apiKeyInput);
       setBaseUrl(savedUrl);
       setAiServiceUrl(savedAi);
-      const [freshUser, health] = await Promise.all([getUser(), getAiHealth(savedAi)]);
+      const [freshUser, health, status] = await Promise.all([
+        getUser(),
+        getAiHealth(savedAi),
+        checkConnections(savedUrl, savedAi),
+      ]);
       setAiHealth(health);
+      setConnStatus(status);
       onUserUpdated(freshUser);
       setNotice(
         `Backend OK (${freshUser.name} · ${freshUser.role}). AI Service: ${
-          health.online ? `Online (${health.loadedIdentities} identitas)` : 'Standby'
+          health.online ? `Online (${health.loadedIdentities} identitas)` : status.aiMode
         }.`,
       );
     } catch (err) {
@@ -72,6 +84,41 @@ export function SettingsScreen({
     } finally {
       setBusy(null);
     }
+  }
+
+  async function handleTestConnectionsOnly() {
+    setBusy('conn');
+    setError(null);
+    setNotice(null);
+    try {
+      const savedUrl = await saveBaseUrl(baseUrl);
+      const savedAi = await saveAiServiceUrl(aiServiceUrl || deriveDefaultAiUrl(savedUrl));
+      setBaseUrl(savedUrl);
+      setAiServiceUrl(savedAi);
+      const [status, health] = await Promise.all([
+        checkConnections(savedUrl, savedAi),
+        getAiHealth(savedAi),
+      ]);
+      setConnStatus(status);
+      setAiHealth(health);
+      setNotice(
+        status.backendOk
+          ? `Backend OK (${status.backendLatencyMs ?? 0} ms) · AI Mode: ${status.aiMode}`
+          : status.backendMessage,
+      );
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleResetDefault() {
+    const defaults = await resetServerUrlsToDefault();
+    setBaseUrl(defaults.baseUrl);
+    setAiServiceUrl(defaults.aiServiceUrl);
+    setConnStatus(null);
+    setNotice(`URL direset ke default: ${defaults.baseUrl}`);
   }
 
   async function handleTestAiOnly() {
@@ -158,7 +205,7 @@ export function SettingsScreen({
         />
 
         <View style={styles.presetRow}>
-          {BASE_URL_PRESETS.map((preset) => {
+          {baseUrlPresets.map((preset) => {
             const active = baseUrl.trim().replace(/\/+$/, '') === preset.url;
             return (
               <Pressable
@@ -181,14 +228,14 @@ export function SettingsScreen({
         <TextInput
           value={aiServiceUrl}
           onChangeText={setAiServiceUrl}
-          placeholder="http://localhost:8001"
+          placeholder="http://127.0.0.1:8001"
           autoCapitalize="none"
           autoCorrect={false}
           style={styles.input}
         />
 
         <View style={styles.presetRow}>
-          {AI_URL_PRESETS.map((preset) => {
+          {aiUrlPresets.map((preset) => {
             const active = aiServiceUrl.trim().replace(/\/+$/, '') === preset.url;
             return (
               <Pressable
@@ -204,6 +251,38 @@ export function SettingsScreen({
           })}
         </View>
 
+        {connStatus ? (
+          <View style={styles.connBox}>
+            <Text
+              style={[
+                styles.connText,
+                { color: connStatus.backendOk ? COLORS.success : COLORS.danger },
+              ]}
+            >
+              Backend:{' '}
+              {connStatus.backendOk
+                ? `OK (${connStatus.backendLatencyMs ?? 0} ms)`
+                : 'OFFLINE'}{' '}
+              — {connStatus.backendMessage}
+            </Text>
+            <Text
+              style={[
+                styles.connText,
+                {
+                  color:
+                    connStatus.aiMode === 'external'
+                      ? COLORS.success
+                      : connStatus.aiMode === 'mock-laravel'
+                        ? COLORS.warning
+                        : COLORS.danger,
+                },
+              ]}
+            >
+              AI Engine ({connStatus.aiMode}): {connStatus.aiMessage}
+            </Text>
+          </View>
+        ) : null}
+
         {aiHealth ? (
           <View style={styles.aiStatusBox}>
             <StatusBadge
@@ -217,13 +296,28 @@ export function SettingsScreen({
           </View>
         ) : null}
 
-        <ActionButton
-          title="Uji AI Health (:8001)"
-          variant="outline"
-          loading={busy === 'ai'}
-          onPress={handleTestAiOnly}
-          style={styles.aiTestBtn}
-        />
+        <View style={styles.btnRow}>
+          <ActionButton
+            title="Uji Koneksi"
+            variant="outline"
+            loading={busy === 'conn'}
+            onPress={handleTestConnectionsOnly}
+            style={styles.flex1}
+          />
+          <ActionButton
+            title="Uji AI (:8001)"
+            variant="outline"
+            loading={busy === 'ai'}
+            onPress={handleTestAiOnly}
+            style={styles.flex1}
+          />
+          <ActionButton
+            title="Reset"
+            variant="outline"
+            onPress={handleResetDefault}
+            style={styles.resetBtn}
+          />
+        </View>
 
         <View style={styles.tokenHeader}>
           <Text style={styles.label}>Active API Key (Sanctum Bearer Token)</Text>
@@ -338,5 +432,16 @@ const styles = StyleSheet.create({
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   btnRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  resetBtn: { paddingHorizontal: 12 },
+  connBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.bg,
+    padding: 10,
+    gap: 4,
+    marginTop: 8,
+  },
+  connText: { fontSize: 11, fontWeight: '600', lineHeight: 16 },
   flex1: { flex: 1 },
 });

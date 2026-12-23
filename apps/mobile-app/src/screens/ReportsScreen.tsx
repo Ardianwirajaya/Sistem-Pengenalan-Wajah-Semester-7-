@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   closeAttendanceSession,
   createAttendanceSession,
@@ -25,9 +26,6 @@ import {
   normalizeAttendanceStatus,
   type AttendanceReport,
   type AttendanceSession,
-  type ClassSchedule,
-  type Kelas,
-  type PaginatedResponse,
 } from '../api/client';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
 import {
@@ -47,18 +45,14 @@ const SESSION_STATUS_FILTERS = [
 ] as const;
 
 export function ReportsScreen() {
+  const queryClient = useQueryClient();
   const [segment, setSegment] = useState<'sessions' | 'reports'>('sessions');
 
   // --- Segment 1: Daftar Sesi ---
-  const [sessionsData, setSessionsData] = useState<PaginatedResponse<AttendanceSession> | null>(
-    null,
-  );
   const [statusFilter, setStatusFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [scheduleFilter, setScheduleFilter] = useState<number | null>(null);
   const [page, setPage] = useState(1);
-  const [loadingSessions, setLoadingSessions] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
 
   // Buka sesi baru
   const [showNewSession, setShowNewSession] = useState(false);
@@ -73,8 +67,6 @@ export function ReportsScreen() {
   const [closingId, setClosingId] = useState<number | null>(null);
 
   // --- Segment 2: Rekap & CSV ---
-  const [classes, setClasses] = useState<Kelas[]>([]);
-  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
   const [filterMode, setFilterMode] = useState<'class' | 'schedule'>('class');
   const [selectedClassId, setSelectedClassId] = useState<number | null>(null);
   const [selectedScheduleId, setSelectedScheduleId] = useState<number | null>(null);
@@ -87,27 +79,30 @@ export function ReportsScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadSessions = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await getAttendanceSessions({
+  const sessionsQuery = useQuery({
+    queryKey: ['attendance-sessions', scheduleFilter, statusFilter, dateFilter, page],
+    queryFn: () =>
+      getAttendanceSessions({
         class_schedule_id: scheduleFilter ?? undefined,
         status: statusFilter || undefined,
         date: dateFilter.trim() || undefined,
         page,
-      });
-      setSessionsData(res);
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setLoadingSessions(false);
-      setRefreshing(false);
-    }
-  }, [scheduleFilter, statusFilter, dateFilter, page]);
+      }),
+  });
+  const classesQuery = useQuery({ queryKey: ['classes', ''], queryFn: () => getClasses() });
+  const schedulesQuery = useQuery({
+    queryKey: ['class-schedules', '', ''],
+    queryFn: () => getSchedules(),
+  });
 
-  useEffect(() => {
-    loadSessions();
-  }, [loadSessions]);
+  const sessionsData = sessionsQuery.data ?? null;
+  const loadingSessions = sessionsQuery.isPending;
+  const classes = classesQuery.data ?? [];
+  const schedules = schedulesQuery.data ?? [];
+
+  const queryErr = sessionsQuery.error ?? classesQuery.error ?? schedulesQuery.error;
+  const fetchError =
+    queryErr instanceof Error ? queryErr.message : queryErr ? 'Gagal memuat daftar sesi.' : null;
 
   const fetchReport = useCallback(
     async (
@@ -151,26 +146,19 @@ export function ReportsScreen() {
   );
 
   useEffect(() => {
-    let mounted = true;
-    Promise.all([getClasses(), getSchedules()])
-      .then(([clsList, schedList]) => {
-        if (!mounted) return;
-        setClasses(clsList);
-        setSchedules(schedList);
-        const firstClassId = clsList[0]?.id ?? null;
-        const firstSchedId = schedList[0]?.id ?? null;
-        setSelectedClassId(firstClassId);
-        setSelectedScheduleId(firstSchedId);
-        setNewScheduleId(firstSchedId);
-        if (firstClassId) {
-          fetchReport('class', firstClassId, firstSchedId, '', '');
-        }
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, [fetchReport]);
+    if (classes.length > 0 && selectedClassId === null) {
+      const firstId = classes[0].id;
+      setSelectedClassId(firstId);
+      fetchReport('class', firstId, selectedScheduleId, '', '');
+    }
+  }, [classes, selectedClassId, selectedScheduleId, fetchReport]);
+
+  useEffect(() => {
+    if (schedules.length > 0) {
+      setSelectedScheduleId((prev) => prev ?? schedules[0].id);
+      setNewScheduleId((prev) => prev ?? schedules[0].id);
+    }
+  }, [schedules]);
 
   async function handleCreateSession() {
     if (!newScheduleId || !newDate.trim()) {
@@ -187,7 +175,7 @@ export function ReportsScreen() {
       setShowNewSession(false);
       setPage(1);
       setNotice('Sesi presensi baru berhasil dibuka.');
-      await loadSessions();
+      await queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] });
     } catch (err) {
       setError(formatError(err));
     } finally {
@@ -221,7 +209,10 @@ export function ReportsScreen() {
           setNotice(
             `${res.message} (Hadir: ${res.summary.hadir}, Terlambat: ${res.summary.terlambat}, Alpha: ${res.summary.alpha})`,
           );
-          await loadSessions();
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['attendance-sessions'] }),
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] }),
+          ]);
           if (selectedSession && selectedSession.id === sessionId) {
             await handleOpenDetail(sessionId);
           }
@@ -274,14 +265,12 @@ export function ReportsScreen() {
       contentContainerStyle={styles.scroll}
       refreshControl={
         <RefreshControl
-          refreshing={refreshing}
+          refreshing={segment === 'sessions' ? sessionsQuery.isRefetching : loadingReport}
           onRefresh={() => {
-            setRefreshing(true);
-            if (segment === 'sessions') loadSessions();
-            else {
-              fetchReport(filterMode, selectedClassId, selectedScheduleId, fromDate, toDate).finally(
-                () => setRefreshing(false),
-              );
+            if (segment === 'sessions') {
+              sessionsQuery.refetch();
+            } else {
+              fetchReport(filterMode, selectedClassId, selectedScheduleId, fromDate, toDate);
             }
           }}
         />
@@ -321,7 +310,7 @@ export function ReportsScreen() {
         </Pressable>
       </View>
 
-      <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+      <Banner message={error ?? fetchError} tone="error" onDismiss={() => setError(null)} />
       <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
 
       {segment === 'sessions' ? (
