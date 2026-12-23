@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import {
   ActivityIndicator,
@@ -10,13 +10,8 @@ import {
   Text,
   View,
 } from 'react-native';
-import {
-  clearApiKey,
-  getUser,
-  loadStoredAuthConfig,
-  setOnUnauthorized,
-  type User,
-} from './src/api/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { AiStatusPill } from './src/components/AiStatusPill';
 import { COLORS } from './src/components/Ui';
 import { AcademicScreen } from './src/screens/AcademicScreen';
@@ -27,82 +22,76 @@ import { ReportsScreen } from './src/screens/ReportsScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import { StudentPortalScreen } from './src/screens/StudentPortalScreen';
 import { StudentsScreen } from './src/screens/StudentsScreen';
+import { UsersScreen } from './src/screens/UsersScreen';
 
-type StaffTabKey = 'dashboard' | 'attendance' | 'students' | 'reports' | 'academic';
+type StaffTabKey = 'dashboard' | 'attendance' | 'students' | 'reports' | 'academic' | 'users';
 
-const STAFF_TABS: { key: StaffTabKey; label: string; title: string }[] = [
+const STAFF_TABS: {
+  key: StaffTabKey;
+  label: string;
+  title: string;
+  adminOnly?: boolean;
+}[] = [
   { key: 'dashboard', label: 'Dashboard', title: 'FacePresensi AI' },
   { key: 'attendance', label: 'Presensi', title: 'Kamera Presensi' },
   { key: 'students', label: 'Mahasiswa', title: 'Mahasiswa & Wajah' },
   { key: 'reports', label: 'Laporan', title: 'Rekap & Laporan' },
   { key: 'academic', label: 'Akademik', title: 'Akademik & Jadwal' },
+  { key: 'users', label: 'Pengguna', title: 'Pengelolaan Akun', adminOnly: true },
 ];
 
-export default function App() {
-  const [booting, setBooting] = useState(true);
-  const [user, setUser] = useState<User | null>(null);
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
+
+function AppShell() {
+  const { user, loading, setUser } = useAuth();
   const [activeTab, setActiveTab] = useState<StaffTabKey>('dashboard');
   const [studentsSegment, setStudentsSegment] = useState<'list' | 'register'>('list');
+  const [targetSessionId, setTargetSessionId] = useState<number | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
-  useEffect(() => {
-    setOnUnauthorized(() => {
-      clearApiKey();
-      setUser(null);
-      setShowSettings(false);
-    });
-
-    let mounted = true;
-    async function bootstrap() {
-      try {
-        const { apiKey } = await loadStoredAuthConfig();
-        if (apiKey) {
-          const currentUser = await getUser();
-          if (mounted) setUser(currentUser);
-        }
-      } catch {
-        await clearApiKey();
-        if (mounted) setUser(null);
-      } finally {
-        if (mounted) setBooting(false);
-      }
-    }
-    bootstrap();
-
-    return () => {
-      mounted = false;
-      setOnUnauthorized(null);
-    };
-  }, []);
+  const visibleTabs = STAFF_TABS.filter((tab) => !tab.adminOnly || user?.role === 'admin');
+  const safeActiveTab: StaffTabKey =
+    activeTab === 'users' && user?.role !== 'admin' ? 'dashboard' : activeTab;
 
   function handleStaffNavigate(
     tab: StaffNavTarget,
-    opts?: { studentsSegment?: 'list' | 'register' },
+    opts?: { studentsSegment?: 'list' | 'register'; sessionId?: number },
   ) {
     if (opts?.studentsSegment) {
       setStudentsSegment(opts.studentsSegment);
     } else if (tab === 'students') {
       setStudentsSegment('list');
     }
+    if (opts?.sessionId !== undefined) {
+      setTargetSessionId(opts.sessionId);
+    }
     setShowSettings(false);
     setActiveTab(tab);
   }
 
-  const currentTabMeta = STAFF_TABS.find((t) => t.key === activeTab) ?? STAFF_TABS[0];
+  const currentTabMeta =
+    visibleTabs.find((t) => t.key === safeActiveTab) ?? visibleTabs[0];
 
   return (
     <View style={styles.outerBackdrop}>
       <SafeAreaView style={styles.mobileShell}>
         <ExpoStatusBar style="dark" />
-        {booting ? (
+        {loading ? (
           <View style={styles.bootContainer}>
             <ActivityIndicator size="large" color={COLORS.primary} />
             <Text style={styles.bootText}>Memverifikasi sesi &amp; koneksi API...</Text>
           </View>
         ) : !user ? (
           <AuthScreen
-            onAuthenticated={(authedUser) => {
-              setUser(authedUser);
+            onAuthenticated={() => {
               setShowSettings(false);
               setActiveTab('dashboard');
             }}
@@ -123,8 +112,8 @@ export default function App() {
                 user={user}
                 onUserUpdated={setUser}
                 onLoggedOut={() => {
-                  setUser(null);
                   setShowSettings(false);
+                  setActiveTab('dashboard');
                 }}
                 onBack={() => setShowSettings(false)}
               />
@@ -135,7 +124,6 @@ export default function App() {
             user={user}
             onOpenSettings={() => setShowSettings(true)}
             onLoggedOut={() => {
-              setUser(null);
               setShowSettings(false);
             }}
           />
@@ -159,21 +147,27 @@ export default function App() {
 
             {/* Active Screen Content */}
             <View style={styles.content}>
-              {activeTab === 'dashboard' ? (
+              {safeActiveTab === 'dashboard' ? (
                 <DashboardScreen onNavigate={handleStaffNavigate} />
               ) : null}
-              {activeTab === 'attendance' ? <AttendanceScreen /> : null}
-              {activeTab === 'students' ? (
+              {safeActiveTab === 'attendance' ? (
+                <AttendanceScreen
+                  initialSessionId={targetSessionId}
+                  onClearInitialSession={() => setTargetSessionId(null)}
+                />
+              ) : null}
+              {safeActiveTab === 'students' ? (
                 <StudentsScreen initialSegment={studentsSegment} />
               ) : null}
-              {activeTab === 'reports' ? <ReportsScreen /> : null}
-              {activeTab === 'academic' ? <AcademicScreen /> : null}
+              {safeActiveTab === 'reports' ? <ReportsScreen /> : null}
+              {safeActiveTab === 'academic' ? <AcademicScreen /> : null}
+              {safeActiveTab === 'users' && user.role === 'admin' ? <UsersScreen /> : null}
             </View>
 
-            {/* Bottom Navigation Bar (5 Tabs) */}
+            {/* Bottom Navigation Bar */}
             <View style={styles.bottomNav}>
-              {STAFF_TABS.map((tab) => {
-                const active = activeTab === tab.key;
+              {visibleTabs.map((tab) => {
+                const active = safeActiveTab === tab.key;
                 return (
                   <Pressable
                     key={tab.key}
@@ -189,6 +183,8 @@ export default function App() {
                     <Text
                       style={[styles.navLabel, active && styles.navLabelActive]}
                       numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.8}
                     >
                       {tab.label}
                     </Text>
@@ -200,6 +196,16 @@ export default function App() {
         )}
       </SafeAreaView>
     </View>
+  );
+}
+
+export default function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <AppShell />
+      </AuthProvider>
+    </QueryClientProvider>
   );
 }
 
@@ -306,7 +312,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
   },
   navLabel: {
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '600',
     color: COLORS.muted,
   },

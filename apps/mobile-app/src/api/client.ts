@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import type { ImagePickerAsset } from 'expo-image-picker';
 import { mockApi } from './mock';
 
 /**
@@ -15,7 +15,71 @@ const STORAGE_KEYS = {
   aiServiceUrl: 'spw_ai_service_url',
 } as const;
 
-const FALLBACK_BASE_URL = 'http://localhost:8000/api';
+export type UploadablePhotoAsset = {
+  uri: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  file?: File;
+};
+
+function isLoopbackHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
+}
+
+function extractHostFromUrl(rawUrl: string): string | null {
+  const match = rawUrl.trim().match(/^https?:\/\/(\[[^\]]+\]|[^/:]+)/i);
+  return match ? match[1] : null;
+}
+
+export function detectExpoLanHost(): string | null {
+  const manifest2Host = (
+    Constants as unknown as {
+      manifest2?: { extra?: { expoClient?: { hostUri?: string } } };
+    }
+  ).manifest2?.extra?.expoClient?.hostUri;
+  const rawHostUri = Constants.expoConfig?.hostUri || manifest2Host;
+  if (!rawHostUri || typeof rawHostUri !== 'string') return null;
+
+  const cleaned = rawHostUri.trim().replace(/^https?:\/\//i, '');
+  const hostPart = cleaned.split('/')[0]?.split(':')[0]?.trim();
+  if (!hostPart || isLoopbackHost(hostPart)) return null;
+  // Skip Expo tunnel hosts (e.g. *.exp.direct) since LAN backend isn't reachable via Expo's tunnel
+  if (hostPart.endsWith('.exp.direct') || hostPart.endsWith('.expo.dev')) return null;
+  return hostPart;
+}
+
+function resolveDefaultBaseUrl(): string {
+  const envUrl = (
+    process.env.EXPO_PUBLIC_API_BASE_URL ||
+    process.env.EXPO_PUBLIC_API_URL ||
+    ''
+  ).trim();
+
+  if (envUrl) {
+    const envHost = extractHostFromUrl(envUrl);
+    if (Platform.OS === 'web' || (envHost && !isLoopbackHost(envHost))) {
+      return envUrl.replace(/\/+$/, '');
+    }
+  }
+
+  if (Platform.OS === 'web') {
+    return 'http://127.0.0.1:8000/api';
+  }
+
+  const lanHost = detectExpoLanHost();
+  if (lanHost) {
+    return `http://${lanHost}:8000/api`;
+  }
+
+  if (Platform.OS === 'android') {
+    return 'http://10.0.2.2:8000/api';
+  }
+
+  return 'http://127.0.0.1:8000/api';
+}
+
+const FALLBACK_BASE_URL = resolveDefaultBaseUrl();
 
 export function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -23,8 +87,18 @@ export function normalizeBaseUrl(raw: string): string {
 }
 
 export function deriveDefaultAiUrl(apiBaseUrl: string): string {
-  const envUrl = process.env.EXPO_PUBLIC_AI_URL?.trim();
-  if (envUrl) return envUrl.replace(/\/+$/, '');
+  const envUrl = (
+    process.env.EXPO_PUBLIC_AI_SERVICE_URL ||
+    process.env.EXPO_PUBLIC_AI_URL ||
+    ''
+  ).trim();
+  if (envUrl) {
+    const envHost = extractHostFromUrl(envUrl);
+    if (Platform.OS === 'web' || (envHost && !isLoopbackHost(envHost))) {
+      return envUrl.replace(/\/+$/, '');
+    }
+  }
+
   const clean = normalizeBaseUrl(apiBaseUrl);
   if (/:\d+\/api$/.test(clean)) {
     return clean.replace(/:\d+\/api$/, ':8001');
@@ -32,22 +106,62 @@ export function deriveDefaultAiUrl(apiBaseUrl: string): string {
   if (/\/api$/.test(clean)) {
     return `${clean.replace(/\/api$/, '')}:8001`;
   }
-  return 'http://localhost:8001';
+  const host = extractHostFromUrl(clean);
+  if (host) {
+    return `http://${host}:8001`;
+  }
+  return 'http://127.0.0.1:8001';
 }
 
-export const DEFAULT_BASE_URL = normalizeBaseUrl(
-  process.env.EXPO_PUBLIC_API_URL || FALLBACK_BASE_URL,
-);
+export function deriveBackendHealthUrl(apiBaseUrl: string): string {
+  const clean = normalizeBaseUrl(apiBaseUrl);
+  const envHealth = process.env.EXPO_PUBLIC_BACKEND_HEALTH_URL?.trim();
+  if (envHealth) {
+    const envHost = extractHostFromUrl(envHealth);
+    const baseHost = extractHostFromUrl(clean);
+    if (Platform.OS === 'web' || (envHost && baseHost && envHost === baseHost)) {
+      return envHealth.replace(/\/+$/, '');
+    }
+  }
+  return clean.replace(/\/api$/, '/up');
+}
 
-export const BASE_URL_PRESETS = [
-  { label: 'Localhost / USB (adb reverse)', url: 'http://localhost:8000/api' },
-  { label: 'Android Emulator', url: 'http://10.0.2.2:8000/api' },
-] as const;
+export const DEFAULT_BASE_URL = FALLBACK_BASE_URL;
 
-export const AI_URL_PRESETS = [
-  { label: 'Localhost AI (:8001)', url: 'http://localhost:8001' },
-  { label: 'Android Emulator AI (:8001)', url: 'http://10.0.2.2:8001' },
-] as const;
+export type UrlPreset = { label: string; url: string };
+
+export function getBaseUrlPresets(): UrlPreset[] {
+  const presets: UrlPreset[] = [
+    { label: 'Server Web (127.0.0.1)', url: 'http://127.0.0.1:8000/api' },
+  ];
+  const lanHost = detectExpoLanHost();
+  if (lanHost) {
+    presets.push({ label: `LAN Expo (${lanHost})`, url: `http://${lanHost}:8000/api` });
+  }
+  presets.push(
+    { label: 'USB (adb reverse)', url: 'http://localhost:8000/api' },
+    { label: 'Android Emulator', url: 'http://10.0.2.2:8000/api' },
+  );
+  return presets;
+}
+
+export function getAiUrlPresets(): UrlPreset[] {
+  const presets: UrlPreset[] = [
+    { label: 'Server Web AI (:8001)', url: 'http://127.0.0.1:8001' },
+  ];
+  const lanHost = detectExpoLanHost();
+  if (lanHost) {
+    presets.push({ label: `LAN Expo AI (${lanHost})`, url: `http://${lanHost}:8001` });
+  }
+  presets.push(
+    { label: 'USB AI (:8001)', url: 'http://localhost:8001' },
+    { label: 'Android Emulator AI', url: 'http://10.0.2.2:8001' },
+  );
+  return presets;
+}
+
+export const BASE_URL_PRESETS = getBaseUrlPresets();
+export const AI_URL_PRESETS = getAiUrlPresets();
 
 export interface User {
   id: number;
@@ -296,6 +410,14 @@ export interface AiHealthStatus {
   totalEmbeddings: number;
 }
 
+export interface ServiceStatus {
+  backendOk: boolean;
+  backendLatencyMs: number | null;
+  backendMessage: string;
+  aiMode: 'mock-laravel' | 'external' | 'offline';
+  aiMessage: string;
+}
+
 export interface StudentPortalAttendanceItem {
   id: number;
   attendance_session_id: number;
@@ -385,6 +507,39 @@ export async function saveApiKey(token: string): Promise<string> {
     await AsyncStorage.removeItem(STORAGE_KEYS.apiKey);
   }
   return clean;
+}
+
+export async function resetServerUrlsToDefault(): Promise<{
+  baseUrl: string;
+  aiServiceUrl: string;
+}> {
+  await Promise.all([
+    AsyncStorage.removeItem(STORAGE_KEYS.baseUrl),
+    AsyncStorage.removeItem(STORAGE_KEYS.aiServiceUrl),
+  ]);
+  currentBaseUrl = resolveDefaultBaseUrl();
+  currentAiServiceUrl = deriveDefaultAiUrl(currentBaseUrl);
+  return { baseUrl: currentBaseUrl, aiServiceUrl: currentAiServiceUrl };
+}
+
+export function rewriteMediaUrlForClient(url?: string): string | undefined {
+  if (!url) return url;
+  try {
+    const targetHost = extractHostFromUrl(currentBaseUrl);
+    if (!targetHost || isLoopbackHost(targetHost)) return url;
+    const mediaHost = extractHostFromUrl(url);
+    if (!mediaHost || !isLoopbackHost(mediaHost)) return url;
+    return url.replace(
+      /^(https?:\/\/)(\[[^\]]+\]|[^/:]+)/i,
+      `$1${targetHost}`,
+    );
+  } catch {
+    return url;
+  }
+}
+
+function rewriteFaceUrls(face: StudentFace): StudentFace {
+  return face.url ? { ...face, url: rewriteMediaUrlForClient(face.url) } : face;
 }
 
 export async function clearApiKey(): Promise<void> {
@@ -557,9 +712,12 @@ async function request<T>(
 export async function appendPhotoToFormData(
   formData: FormData,
   fieldName: string,
-  asset: ImagePickerAsset,
+  asset: UploadablePhotoAsset,
 ): Promise<void> {
-  const rawName = asset.fileName || asset.uri.split('/').pop() || 'photo.jpg';
+  const rawName =
+    asset.fileName ||
+    (asset.uri.startsWith('data:') ? '' : asset.uri.split('/').pop()) ||
+    `camera-${Date.now()}.jpg`;
   const hasValidExt = /\.(jpe?g|png)$/i.test(rawName);
   const filename = hasValidExt ? rawName : `${rawName}.jpg`;
   const mimeType =
@@ -568,9 +726,8 @@ export async function appendPhotoToFormData(
       : 'image/jpeg';
 
   if (Platform.OS === 'web') {
-    const webAsset = asset as ImagePickerAsset & { file?: File };
-    if (webAsset.file) {
-      formData.append(fieldName, webAsset.file, filename);
+    if (asset.file) {
+      formData.append(fieldName, asset.file, filename);
       return;
     }
     const res = await fetch(asset.uri);
@@ -591,7 +748,7 @@ export async function appendPhotoToFormData(
   } as unknown as Blob);
 }
 
-// --- AI Engine Health ---
+// --- AI Engine & Connection Health ---
 export async function getAiHealth(overrideUrl?: string): Promise<AiHealthStatus> {
   const target = (overrideUrl ?? currentAiServiceUrl).trim().replace(/\/+$/, '');
   const controller = new AbortController();
@@ -630,6 +787,89 @@ export async function getAiHealth(overrideUrl?: string): Promise<AiHealthStatus>
   }
 }
 
+export async function checkConnections(
+  overrideBaseUrl?: string,
+  overrideAiUrl?: string,
+): Promise<ServiceStatus> {
+  const targetBase = normalizeBaseUrl(overrideBaseUrl ?? currentBaseUrl);
+  const targetAi = (overrideAiUrl ?? deriveDefaultAiUrl(targetBase)).trim().replace(/\/+$/, '');
+  const healthUrl = deriveBackendHealthUrl(targetBase);
+
+  const started = Date.now();
+  let backendOk = false;
+  let backendLatencyMs: number | null = null;
+  let backendMessage = 'Server backend tidak merespons';
+
+  const fetchWithTimeout = async (url: string, init: RequestInit = {}, ms = 4000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    const res = await fetchWithTimeout(healthUrl, { method: 'GET' });
+    backendLatencyMs = Math.max(1, Date.now() - started);
+    if (res.ok) {
+      backendOk = true;
+      backendMessage = 'Laravel API aktif & siap menerima request';
+    } else {
+      backendMessage = `Backend merespons HTTP ${res.status}`;
+    }
+  } catch {
+    try {
+      const apiStarted = Date.now();
+      const apiRes = await fetchWithTimeout(`${targetBase}/user`, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          ...(currentApiKey ? { Authorization: `Bearer ${currentApiKey}` } : {}),
+        },
+      });
+      backendLatencyMs = Math.max(1, Date.now() - apiStarted);
+      if (apiRes.ok || apiRes.status === 401) {
+        backendOk = true;
+        backendMessage = 'Laravel API aktif & siap menerima request';
+      } else {
+        backendMessage = `Backend merespons HTTP ${apiRes.status}`;
+      }
+    } catch {
+      backendMessage = `Gagal terhubung ke ${targetBase}`;
+    }
+  }
+
+  let aiMode: ServiceStatus['aiMode'] = 'offline';
+  let aiMessage = 'AI Service belum aktif';
+
+  if (targetAi) {
+    try {
+      const aiRes = await fetchWithTimeout(`${targetAi}/health`, { method: 'GET' });
+      if (aiRes.ok) {
+        aiMode = 'external';
+        aiMessage = `AI Service eksternal aktif (${targetAi})`;
+      } else {
+        aiMode = backendOk ? 'mock-laravel' : 'offline';
+        aiMessage = backendOk
+          ? 'AI eksternal tidak merespons; fallback ke MockAiService Laravel (mock-v1)'
+          : 'AI Service eksternal & backend tidak aktif';
+      }
+    } catch {
+      aiMode = backendOk ? 'mock-laravel' : 'offline';
+      aiMessage = backendOk
+        ? 'AI Service terintegrasi via Backend MockAiService (mock-v1)'
+        : 'Backend & AI Service tidak dapat dihubungi';
+    }
+  } else if (backendOk) {
+    aiMode = 'mock-laravel';
+    aiMessage = 'Terintegrasi via Backend MockAiService (mock-v1)';
+  }
+
+  return { backendOk, backendLatencyMs, backendMessage, aiMode, aiMessage };
+}
+
 // --- Auth ---
 export async function login(identifier: string, password: string): Promise<{ token: string; user: User }> {
   const res = USE_MOCK_API
@@ -660,20 +900,69 @@ export async function logout(): Promise<void> {
   }
 }
 
-// --- Student Self-Service Portal ---
-export function getStudentMyAttendance(): Promise<StudentPortalResponse> {
-  return request<StudentPortalResponse>('/student/me/attendance');
+// --- Admin User Management ---
+export function getUsers(search?: string): Promise<User[]> {
+  return request<User[]>(`/users${buildQuery({ search })}`);
 }
 
-export async function uploadMyFace(asset: ImagePickerAsset, isPrimary = true): Promise<StudentFace> {
+export function getUserById(id: number): Promise<User> {
+  return request<User>(`/users/${id}`);
+}
+
+export function registerUser(payload: {
+  name: string;
+  email: string;
+  password: string;
+  password_confirmation: string;
+  role: 'admin' | 'dosen';
+  is_active?: boolean;
+}): Promise<{ message: string; user: User }> {
+  return request<{ message: string; user: User }>('/auth/register', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function updateUser(
+  id: number,
+  payload: Partial<{
+    name: string;
+    email: string;
+    role: 'admin' | 'dosen';
+    is_active: boolean;
+    password: string;
+    password_confirmation: string;
+  }>,
+): Promise<{ message: string; user: User }> {
+  return request<{ message: string; user: User }>(`/users/${id}`, {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export function deleteUser(id: number): Promise<{ message: string }> {
+  return request<{ message: string }>(`/users/${id}`, { method: 'DELETE' });
+}
+
+// --- Student Self-Service Portal ---
+export async function getStudentMyAttendance(): Promise<StudentPortalResponse> {
+  const res = await request<StudentPortalResponse>('/student/me/attendance');
+  return {
+    ...res,
+    faces: (res.faces ?? []).map(rewriteFaceUrls),
+  };
+}
+
+export async function uploadMyFace(asset: UploadablePhotoAsset, isPrimary = true): Promise<StudentFace> {
   const formData = new FormData();
   await appendPhotoToFormData(formData, 'photo', asset);
   formData.append('is_primary', isPrimary ? '1' : '0');
 
-  return request<StudentFace>('/student/me/faces', {
+  const face = await request<StudentFace>('/student/me/faces', {
     method: 'POST',
     formData,
   });
+  return rewriteFaceUrls(face);
 }
 
 export function changeStudentPassword(payload: {
@@ -844,7 +1133,7 @@ export function closeAttendanceSession(id: number): Promise<{
 // --- Face Recognition ---
 export async function uploadRecognitionPhoto(
   attendanceSessionId: number,
-  asset: ImagePickerAsset,
+  asset: UploadablePhotoAsset,
   options: {
     record?: boolean;
     auto_record?: boolean;
@@ -857,18 +1146,16 @@ export async function uploadRecognitionPhoto(
   formData.append('attendance_session_id', String(attendanceSessionId));
   await appendPhotoToFormData(formData, 'photo', asset);
 
-  const shouldRecord = options.record ?? true;
-  formData.append('record', shouldRecord ? '1' : '0');
-
+  if (options.record !== undefined) {
+    formData.append('record', options.record ? '1' : '0');
+  }
   if (options.auto_record !== undefined) {
     formData.append('auto_record', options.auto_record ? '1' : '0');
   }
   if (options.student_id !== undefined) {
     formData.append('student_id', String(options.student_id));
   }
-  if (shouldRecord) {
-    formData.append('liveness_verified', (options.liveness_verified ?? true) ? '1' : '0');
-  } else if (options.liveness_verified !== undefined) {
+  if (options.liveness_verified !== undefined) {
     formData.append('liveness_verified', options.liveness_verified ? '1' : '0');
   }
 
@@ -976,21 +1263,22 @@ export function updateStudent(
   }>,
 ): Promise<Student> {
   if (USE_MOCK_API) return mockApi.updateStudent(id, data);
-  return request<Student>(`/students/${id}`, { method: 'PATCH', body: data });
+  return request<Student>(`/students/${id}`, { method: 'PUT', body: data });
 }
 
 export function deleteStudent(id: number): Promise<{ message: string }> {
   return request<{ message: string }>(`/students/${id}`, { method: 'DELETE' });
 }
 
-export function getStudentFaces(studentId: number): Promise<StudentFace[]> {
+export async function getStudentFaces(studentId: number): Promise<StudentFace[]> {
   if (USE_MOCK_API) return mockApi.getStudentFaces(studentId);
-  return request<StudentFace[]>(`/students/${studentId}/faces`);
+  const list = await request<StudentFace[]>(`/students/${studentId}/faces`);
+  return list.map(rewriteFaceUrls);
 }
 
 export async function uploadStudentFace(
   studentId: number,
-  asset: ImagePickerAsset,
+  asset: UploadablePhotoAsset,
   isPrimary: boolean,
 ): Promise<StudentFace> {
   if (USE_MOCK_API) return mockApi.uploadStudentFace(studentId, asset, isPrimary);
@@ -998,15 +1286,24 @@ export async function uploadStudentFace(
   await appendPhotoToFormData(formData, 'photo', asset);
   formData.append('is_primary', isPrimary ? '1' : '0');
 
-  return request<StudentFace>(`/students/${studentId}/faces`, {
+  const face = await request<StudentFace>(`/students/${studentId}/faces`, {
     method: 'POST',
     formData,
   });
+  return rewriteFaceUrls(face);
 }
 
-export function refreshStudentFaceUrl(faceId: number): Promise<{ url: string; expires_in_seconds: number }> {
+export async function refreshStudentFaceUrl(
+  faceId: number,
+): Promise<{ url: string; expires_in_seconds: number }> {
   if (USE_MOCK_API) return mockApi.refreshStudentFaceUrl(faceId);
-  return request<{ url: string; expires_in_seconds: number }>(`/student-faces/${faceId}/url`);
+  const res = await request<{ url: string; expires_in_seconds: number }>(
+    `/student-faces/${faceId}/url`,
+  );
+  return {
+    ...res,
+    url: rewriteMediaUrlForClient(res.url) ?? res.url,
+  };
 }
 
 export function deleteStudentFace(faceId: number): Promise<{ message: string }> {

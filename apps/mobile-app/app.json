@@ -13,7 +13,14 @@
           "photosPermission": "Aplikasi membutuhkan akses galeri untuk memilih foto kelas atau foto wajah mahasiswa.",
           "cameraPermission": "Aplikasi membutuhkan akses kamera untuk mengambil foto kelas atau registrasi wajah mahasiswa."
         }
-      ]
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Aplikasi membutuhkan akses kamera langsung untuk pemindaian wajah biometrik presensi."
+        }
+      ],
+      "./plugins/withShortCxxPath"
     ],
     "ios": {
       "supportsTablet": false

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -8,54 +8,55 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getAiHealth,
   getAttendanceSessions,
   getDashboardSummary,
   isSessionOpenStatus,
-  type AiHealthStatus,
-  type AttendanceSession,
-  type DashboardSummary,
 } from '../api/client';
 import { ActionButton, Banner, COLORS, Card, SectionTitle, StatusBadge } from '../components/Ui';
-import { formatDateOnly, formatError, todayYmd } from '../utils/media';
+import { formatDateOnly, todayYmd } from '../utils/media';
 
-export type StaffNavTarget = 'attendance' | 'students' | 'reports' | 'academic';
+export type StaffNavTarget = 'attendance' | 'students' | 'reports' | 'academic' | 'users';
 
 export function DashboardScreen({
   onNavigate,
 }: {
-  onNavigate: (tab: StaffNavTarget, opts?: { studentsSegment?: 'list' | 'register' }) => void;
+  onNavigate: (
+    tab: StaffNavTarget,
+    opts?: { studentsSegment?: 'list' | 'register'; sessionId?: number },
+  ) => void;
 }) {
-  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  const [recentSessions, setRecentSessions] = useState<AttendanceSession[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
 
-  const loadDashboard = useCallback(async () => {
-    setError(null);
-    try {
+  const dashboardQuery = useQuery({
+    queryKey: ['dashboard'],
+    queryFn: async () => {
       const [aiRes, summaryRes, sessionsRes] = await Promise.all([
         getAiHealth(),
         getDashboardSummary(),
         getAttendanceSessions({ page: 1 }),
       ]);
-      setAiHealth(aiRes);
-      setSummary(summaryRes);
-      setRecentSessions(sessionsRes.data.slice(0, 6));
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+      return { aiRes, summaryRes, sessionsRes };
+    },
+  });
 
-  useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+  const aiHealth = dashboardQuery.data?.aiRes ?? null;
+  const summary = dashboardQuery.data?.summaryRes ?? null;
+  const recentSessions = dashboardQuery.data?.sessionsRes?.data.slice(0, 6) ?? [];
+  const loading = dashboardQuery.isPending;
+  const isFetching = dashboardQuery.isFetching;
+  const error =
+    dashboardQuery.error instanceof Error
+      ? dashboardQuery.error.message
+      : dashboardQuery.error
+        ? 'Gagal memuat statistik dashboard. Pastikan backend Laravel berjalan.'
+        : null;
+
+  const handleRefresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+  };
 
   const activeSessionsCount = recentSessions.filter((s) => isSessionOpenStatus(s.status)).length;
   const todayIso = todayYmd();
@@ -70,11 +71,8 @@ export function DashboardScreen({
       contentContainerStyle={styles.scroll}
       refreshControl={
         <RefreshControl
-          refreshing={refreshing}
-          onRefresh={() => {
-            setRefreshing(true);
-            loadDashboard();
-          }}
+          refreshing={dashboardQuery.isRefetching}
+          onRefresh={handleRefresh}
         />
       }
     >
@@ -88,16 +86,13 @@ export function DashboardScreen({
         <ActionButton
           title="Refresh"
           variant="outline"
-          loading={loading && !refreshing}
-          onPress={() => {
-            setLoading(true);
-            loadDashboard();
-          }}
+          loading={isFetching}
+          onPress={handleRefresh}
           style={styles.refreshBtn}
         />
       </View>
 
-      <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+      <Banner message={error} tone="error" />
 
       {/* 4 KPI Cards (2x2 Grid) */}
       <View style={styles.kpiGrid}>
@@ -287,7 +282,10 @@ export function DashboardScreen({
         </Card>
       ) : (
         recentSessions.map((session) => (
-          <Pressable key={session.id} onPress={() => onNavigate('attendance')}>
+          <Pressable
+            key={session.id}
+            onPress={() => onNavigate('attendance', { sessionId: session.id })}
+          >
             <Card>
               <View style={styles.rowBetween}>
                 <Text style={styles.sessionId}>
