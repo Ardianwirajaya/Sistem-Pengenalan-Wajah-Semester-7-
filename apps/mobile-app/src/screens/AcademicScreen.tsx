@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -10,6 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createClass,
   createCourse,
@@ -28,6 +29,7 @@ import {
   type Kelas,
 } from '../api/client';
 import { ActionButton, Banner, COLORS, Card, StatusBadge } from '../components/Ui';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { confirmAction, formatError } from '../utils/media';
 
 type AcademicTab = 'courses' | 'classes' | 'schedules';
@@ -35,12 +37,8 @@ type AcademicTab = 'courses' | 'classes' | 'schedules';
 const DAYS = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'] as const;
 
 export function AcademicScreen() {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<AcademicTab>('courses');
-  const [courses, setCourses] = useState<Course[]>([]);
-  const [classes, setClasses] = useState<Kelas[]>([]);
-  const [schedules, setSchedules] = useState<ClassSchedule[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -48,6 +46,7 @@ export function AcademicScreen() {
 
   // Filters
   const [courseSearch, setCourseSearch] = useState('');
+  const debouncedCourseSearch = useDebouncedValue(courseSearch, 300);
   const [filterClassCourseId, setFilterClassCourseId] = useState<number | null>(null);
   const [filterSchClassId, setFilterSchClassId] = useState<number | null>(null);
   const [filterSchDay, setFilterSchDay] = useState<string>('');
@@ -76,36 +75,48 @@ export function AcademicScreen() {
   const [schEnd, setSchEnd] = useState('09:40');
   const [schRoom, setSchRoom] = useState('');
 
-  const loadAll = useCallback(async () => {
-    setError(null);
-    try {
-      const [c, cls, sch] = await Promise.all([
-        getCourses(courseSearch.trim() ? { search: courseSearch.trim() } : undefined),
-        getClasses(filterClassCourseId ? { course_id: filterClassCourseId } : undefined),
-        getSchedules({
-          class_id: filterSchClassId ?? undefined,
-          day: filterSchDay || undefined,
-        }),
-      ]);
-      setCourses(c);
-      setClasses(cls);
-      setSchedules(sch);
-      setClassCourseId((prev) => prev ?? (c[0]?.id ?? null));
-      setSchClassId((prev) => prev ?? (cls[0]?.id ?? null));
-    } catch (err) {
-      setError(formatError(err));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [courseSearch, filterClassCourseId, filterSchClassId, filterSchDay]);
+  const coursesQuery = useQuery({
+    queryKey: ['courses', debouncedCourseSearch],
+    queryFn: () =>
+      getCourses(debouncedCourseSearch.trim() ? { search: debouncedCourseSearch.trim() } : undefined),
+  });
+  const classesQuery = useQuery({
+    queryKey: ['classes', filterClassCourseId ?? ''],
+    queryFn: () => getClasses(filterClassCourseId ? { course_id: filterClassCourseId } : undefined),
+  });
+  const schedulesQuery = useQuery({
+    queryKey: ['class-schedules', filterSchClassId ?? '', filterSchDay],
+    queryFn: () =>
+      getSchedules({
+        class_id: filterSchClassId ?? undefined,
+        day: filterSchDay || undefined,
+      }),
+  });
+
+  const courses = coursesQuery.data ?? [];
+  const classes = classesQuery.data ?? [];
+  const schedules = schedulesQuery.data ?? [];
+  const loading = coursesQuery.isPending || classesQuery.isPending || schedulesQuery.isPending;
+
+  const queryErr = coursesQuery.error ?? classesQuery.error ?? schedulesQuery.error;
+  const fetchError =
+    queryErr instanceof Error ? queryErr.message : queryErr ? 'Gagal memuat data akademik.' : null;
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadAll();
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [loadAll]);
+    if (courses.length > 0) setClassCourseId((prev) => prev ?? courses[0].id);
+  }, [courses]);
+
+  useEffect(() => {
+    if (classes.length > 0) setSchClassId((prev) => prev ?? classes[0].id);
+  }, [classes]);
+
+  const invalidateAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['courses'] }),
+      queryClient.invalidateQueries({ queryKey: ['classes'] }),
+      queryClient.invalidateQueries({ queryKey: ['class-schedules'] }),
+    ]);
+  };
 
   // Modal Openers
   function openCreateCourse() {
@@ -191,7 +202,7 @@ export function AcademicScreen() {
         setNotice('Mata kuliah baru berhasil ditambahkan.');
       }
       setCourseModalOpen(false);
-      await loadAll();
+      await invalidateAll();
     } catch (err) {
       setModalError(formatError(err));
     } finally {
@@ -222,7 +233,7 @@ export function AcademicScreen() {
         setNotice('Kelas baru berhasil ditambahkan.');
       }
       setClassModalOpen(false);
-      await loadAll();
+      await invalidateAll();
     } catch (err) {
       setModalError(formatError(err));
     } finally {
@@ -253,7 +264,7 @@ export function AcademicScreen() {
         setNotice('Jadwal kelas baru berhasil ditambahkan.');
       }
       setScheduleModalOpen(false);
-      await loadAll();
+      await invalidateAll();
     } catch (err) {
       setModalError(formatError(err));
     } finally {
@@ -268,7 +279,7 @@ export function AcademicScreen() {
       try {
         await fn();
         setNotice(`${label} berhasil dihapus.`);
-        await loadAll();
+        await invalidateAll();
       } catch (err) {
         setError(formatError(err));
       }
@@ -287,10 +298,13 @@ export function AcademicScreen() {
       contentContainerStyle={styles.scroll}
       refreshControl={
         <RefreshControl
-          refreshing={refreshing}
+          refreshing={
+            coursesQuery.isRefetching || classesQuery.isRefetching || schedulesQuery.isRefetching
+          }
           onRefresh={() => {
-            setRefreshing(true);
-            loadAll();
+            coursesQuery.refetch();
+            classesQuery.refetch();
+            schedulesQuery.refetch();
           }}
         />
       }
@@ -339,7 +353,7 @@ export function AcademicScreen() {
         <Text style={styles.flowHighlight}>Alur pengaturan:</Text> Buat Mata Kuliah → Buat Kelas → Atur Jadwal Kelas
       </Text>
 
-      <Banner message={error} tone="error" onDismiss={() => setError(null)} />
+      <Banner message={error ?? fetchError} tone="error" onDismiss={() => setError(null)} />
       <Banner message={notice} tone="success" onDismiss={() => setNotice(null)} />
 
       {/* TAB 1: MATA KULIAH */}

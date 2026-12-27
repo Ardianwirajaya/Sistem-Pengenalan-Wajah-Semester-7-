@@ -554,4 +554,9 @@ async def recognize_faces(
 
 
 if __name__ == "__main__":
-    uvicorn.run("api:app", host="127.0.0.1", port=8001, reload=False)
+    uvicorn.run(
+        "api:app",
+        host=os.getenv("AI_HOST", "0.0.0.0"),
+        port=int(os.getenv("AI_PORT", "8001")),
+        reload=False,
+    )
