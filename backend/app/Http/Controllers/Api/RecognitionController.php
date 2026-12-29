@@ -28,7 +28,7 @@ class RecognitionController extends Controller
             $request->integer('attendance_session_id')
         );
 
-        if (! $attendanceSession->isOpen()) {
+        if (!$attendanceSession->isOpen()) {
             return response()->json([
                 'message' => 'Sesi presensi tidak sedang dibuka.',
                 'errors' => ['attendance_session_id' => ['Sesi presensi tidak sedang dibuka.']],
@@ -72,17 +72,35 @@ class RecognitionController extends Controller
             $livenessVerified = $request->has('liveness_verified')
                 ? $request->boolean('liveness_verified')
                 : true;
-            $shouldRecord = ($request->boolean('record') || $request->boolean('auto_record')) && $livenessVerified;
+
+            // Never auto-record from the mock fallback
+            $isMock = ($result['model_version'] ?? '') === 'mock-v1';
+
+            // Webcam sends student_id = the one verified face; upload mode omits it (batch)
+            $forcedStudentId = $request->filled('student_id')
+                ? (int) $request->input('student_id')
+                : null;
+
+            $shouldRecord = !$isMock
+                && ($request->boolean('record') || $request->boolean('auto_record'))
+                && $livenessVerified;
 
             if ($shouldRecord) {
                 $autoStatus = $sessionService->resolveAutoStatus($attendanceSession);
                 $seen = [];
 
                 foreach ($createdResults as $res) {
-                    if ($res->status !== 'matched' || ! $res->candidate_student_id) {
+                    if ($res->status !== 'matched' || !$res->candidate_student_id) {
                         continue;
                     }
+
                     $studentId = (int) $res->candidate_student_id;
+
+                    // If student_id was provided (webcam), record ONLY that student
+                    if ($forcedStudentId !== null && $studentId !== $forcedStudentId) {
+                        continue;
+                    }
+
                     if (isset($seen[$studentId])) {
                         continue;
                     }
@@ -105,7 +123,7 @@ class RecognitionController extends Controller
 
             $payload = $session->load('results.candidateStudent')->toArray();
             $payload['liveness'] = $result['liveness'] ?? null;
-            if (! empty($attendanceRecords)) {
+            if (!empty($attendanceRecords)) {
                 $payload['attendance_records'] = $attendanceRecords;
             }
 
@@ -150,7 +168,7 @@ class RecognitionController extends Controller
                 ], 422);
             }
 
-            if (! empty($row['student_id'])) {
+            if (!empty($row['student_id'])) {
                 $detail = AttendanceDetail::updateOrCreate(
                     [
                         'attendance_session_id' => $recognition->attendance_session_id,

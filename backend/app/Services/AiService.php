@@ -11,6 +11,7 @@ use Throwable;
 
 class AiService
 {
+
     public function __construct(private readonly MockAiService $mock)
     {
     }
@@ -48,13 +49,13 @@ class AiService
                 ->attach('photo', $contents, $photo->getClientOriginalName() ?: 'face.jpg')
                 ->post("{$baseUrl}/register", $payload);
 
-            if (! $response->successful()) {
+            if (!$response->successful()) {
                 Log::warning('AI register failed', ['status' => $response->status(), 'body' => $response->body()]);
                 return null;
             }
 
             $data = $response->json();
-            if (! is_array($data['embedding'] ?? null) || empty($data['embedding'])) {
+            if (!is_array($data['embedding'] ?? null) || empty($data['embedding'])) {
                 return null;
             }
 
@@ -73,6 +74,7 @@ class AiService
      */
     public function recognize(UploadedFile $photo, string $imageObjectKey, int $sessionId): array
     {
+        $maxPerStudent = 3;
         $baseUrl = rtrim((string) config('services.ai.url'), '/');
         if ($baseUrl === '' || app()->runningUnitTests()) {
             return $this->mock->recognize($imageObjectKey, $sessionId);
@@ -81,21 +83,29 @@ class AiService
         try {
             $knownFaces = StudentFace::query()
                 ->whereNotNull('embedding')
+                ->orderByDesc('is_primary')
+                ->orderByDesc('id')
                 ->get(['student_id', 'embedding'])
-                ->map(fn (StudentFace $face) => [
-                    'student_id' => $face->student_id,
-                    'embedding' => is_string($face->embedding)
-                        ? json_decode($face->embedding, true)
-                        : $face->embedding,
-                ])
-                ->filter(fn (array $row) => is_array($row['embedding']) && ! empty($row['embedding']))
+                ->groupBy('student_id')
+                ->flatMap(fn($faces) => $faces->take($maxPerStudent))
+                ->map(function (StudentFace $face) {
+                    $emb = $face->embedding;
+                    if (is_string($emb)) {
+                        $emb = json_decode($emb, true);
+                    }
+                    return [
+                        'student_id' => (int) $face->student_id,
+                        'embedding' => $emb,
+                    ];
+                })
+                ->filter(fn(array $row) => is_array($row['embedding']) && !empty($row['embedding']))
                 ->values()
                 ->all();
 
             $studentMap = Student::query()
                 ->where('is_active', true)
                 ->get(['id', 'name', 'nim'])
-                ->map(fn (Student $student) => [
+                ->map(fn(Student $student) => [
                     'id' => $student->id,
                     'name' => $student->name,
                     'nim' => $student->nim,
