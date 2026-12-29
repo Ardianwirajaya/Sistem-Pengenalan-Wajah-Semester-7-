@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\URL;
 
 class StudentPortalController extends Controller
 {
@@ -22,14 +23,9 @@ class StudentPortalController extends Controller
             ->orderByDesc('id')
             ->get()
             ->map(function ($face) {
-                $url = null;
-                try {
-                    $url = Storage::disk('minio')->temporaryUrl($face->object_key, now()->addMinutes(15));
-                } catch (\Throwable) {
-                    $url = null;
-                }
-
-                return array_merge($face->toArray(), ['url' => $url]);
+                return array_merge($face->toArray(), [
+                    'url' => \App\Http\Controllers\Api\StudentFaceController::buildFaceImageUrl($face),
+                ]);
             })
             ->values();
 
@@ -92,7 +88,7 @@ class StudentPortalController extends Controller
         ]);
 
         $user = $request->user();
-        if (! Hash::check($data['current_password'], $user->password)) {
+        if (!Hash::check($data['current_password'], $user->password)) {
             throw ValidationException::withMessages([
                 'current_password' => ['Password lama tidak sesuai.'],
             ]);
@@ -112,14 +108,14 @@ class StudentPortalController extends Controller
         $user = $request->user();
         $student = $user->student;
 
-        if (! $student && $user->email) {
+        if (!$student && $user->email) {
             $student = Student::where('email', $user->email)->first();
-            if ($student && ! $student->user_id) {
+            if ($student && !$student->user_id) {
                 $student->update(['user_id' => $user->id]);
             }
         }
 
-        if (! $student) {
+        if (!$student) {
             abort(404, 'Data mahasiswa untuk akun ini tidak ditemukan.');
         }
 

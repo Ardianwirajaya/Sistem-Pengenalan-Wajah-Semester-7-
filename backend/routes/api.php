@@ -15,7 +15,8 @@ use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\DatasetController;
 
 Route::post('/auth/login', [AuthController::class, 'login']);
-
+Route::get('/student-faces/{studentFace}/image', [StudentFaceController::class, 'image'])
+    ->name('student-faces.image');
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/user', function (Request $request) {
         return $request->user()->load('student');

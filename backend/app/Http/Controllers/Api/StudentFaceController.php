@@ -9,6 +9,7 @@ use App\Services\AiService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\URL;
 
 class StudentFaceController extends Controller
 {
@@ -35,7 +36,7 @@ class StudentFaceController extends Controller
 
         try {
             $result = $ai->registerFace($file, $student->id, $student->name, $student->nim);
-            if ($result && ! empty($result['embedding'])) {
+            if ($result && !empty($result['embedding'])) {
                 DB::statement(
                     'UPDATE student_faces SET embedding = CAST(? AS vector), model_version = ? WHERE id = ?',
                     [$result['embedding'], $result['model_version'] ?? null, $face->id]
@@ -56,7 +57,7 @@ class StudentFaceController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        return $faces->map(fn ($face) => $this->faceWithUrl($face));
+        return $faces->map(fn($face) => $this->faceWithUrl($face));
     }
 
     public function show(StudentFace $studentFace)
@@ -67,10 +68,11 @@ class StudentFaceController extends Controller
     public function url(StudentFace $studentFace)
     {
         return response()->json([
-            'url' => $this->signedUrl($studentFace->object_key),
+            'url' => self::buildFaceImageUrl($studentFace),
             'expires_in_seconds' => 900,
         ]);
     }
+
 
     public function destroy(StudentFace $studentFace)
     {
@@ -83,15 +85,61 @@ class StudentFaceController extends Controller
     private function faceWithUrl(StudentFace $face): array
     {
         return array_merge($face->toArray(), [
-            'url' => $this->signedUrl($face->object_key),
+            'url' => self::buildFaceImageUrl($face),
         ]);
     }
-
-    private function signedUrl(string $objectKey): string
+    
+    public static function buildFaceImageUrl(StudentFace $face, int $minutes = 15): string
     {
-        return Storage::disk('minio')->temporaryUrl(
-            $objectKey,
-            now()->addMinutes(15)
+        $expires = now()->addMinutes($minutes)->timestamp;
+        $sig = hash_hmac(
+            'sha256',
+            $face->id . '|' . $expires,
+            (string) config('app.key')
+        );
+
+        $base = rtrim((string) config('app.url'), '/');
+
+        return "{$base}/api/student-faces/{$face->id}/image?expires={$expires}&sig={$sig}";
+    }
+
+    private function signedUrl(StudentFace $face): string
+    {
+        return URL::temporarySignedRoute(
+            'student-faces.image',
+            now()->addMinutes(15),
+            ['studentFace' => $face->id]
+        );
+    }
+
+    public function image(Request $request, StudentFace $studentFace)
+    {
+        $expires = (int) $request->query('expires', 0);
+        $sig = (string) $request->query('sig', '');
+
+        $expected = hash_hmac(
+            'sha256',
+            $studentFace->id . '|' . $expires,
+            (string) config('app.key')
+        );
+
+        if ($expires < time() || $sig === '' || !hash_equals($expected, $sig)) {
+            abort(403, 'Invalid or expired image link.');
+        }
+
+        $disk = Storage::disk('minio');
+        if (!$disk->exists($studentFace->object_key)) {
+            abort(404);
+        }
+
+        return $disk->response(
+            $studentFace->object_key,
+            null,
+            [
+                'Content-Type' => $disk->mimeType($studentFace->object_key) ?: 'image/jpeg',
+                'Cache-Control' => 'private, max-age=300',
+            ],
+            'inline'
         );
     }
 }

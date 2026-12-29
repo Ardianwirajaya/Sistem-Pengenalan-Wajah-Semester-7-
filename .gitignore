@@ -53,3 +53,4 @@ ai-service/cache_embedding.pkl
 ai-service/*.pt
 ai-service/*.task
 ai-service/data.yaml
+script/sql-script.txt

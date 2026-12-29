@@ -130,7 +130,6 @@ def _decode_image(raw_bytes: bytes) -> np.ndarray:
         raise HTTPException(status_code=422, detail="File gambar tidak valid.")
     return img
 
-
 def _crop_with_padding(img: np.ndarray, bbox: list[int], padding: int = 20) -> np.ndarray:
     h, w = img.shape[:2]
     x1, y1, x2, y2 = bbox

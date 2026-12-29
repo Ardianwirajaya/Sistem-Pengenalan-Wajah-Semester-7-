@@ -15,10 +15,12 @@ import {
   Sun,
   AlertTriangle,
   X,
+  Camera,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
 import { AiStatusPill } from '../components/AiStatusPill';
+import { WebcamCapture } from '../components/WebcamCapture';
 
 export function StudentDashboardPage() {
   const queryClient = useQueryClient();
@@ -40,6 +42,7 @@ export function StudentDashboardPage() {
         : null;
 
   const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoMode, setPhotoMode] = useState<'webcam' | 'upload'>('upload');
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [uploadingFace, setUploadingFace] = useState(false);
   const [faceMessage, setFaceMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -343,26 +346,79 @@ export function StudentDashboardPage() {
                 )}
 
                 <form onSubmit={handleUploadFace} className="space-y-3">
-                  <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-5 text-center hover:border-indigo-400 hover:bg-indigo-50/20 transition cursor-pointer">
-                    {photoPreview ? (
+                  <div className="flex gap-2 border-b border-slate-100 pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setPhotoMode('webcam')}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer ${photoMode === 'webcam'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      Ambil dari Webcam
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPhotoMode('upload')}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer ${photoMode === 'upload'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      Upload File Foto
+                    </button>
+                  </div>
+
+                  {photoMode === 'webcam' ? (
+                    <WebcamCapture
+                      onCapture={(file, url) => {
+                        setPhotoFile(file);
+                        setPhotoPreview(url);
+                        setFaceMessage(null);
+                      }}
+                      captureLabel="Tangkap Foto Wajah"
+                    />
+                  ) : (
+                    <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-5 text-center hover:border-indigo-400 hover:bg-indigo-50/20 transition cursor-pointer">
+                      <Upload className="h-6 w-6 text-indigo-500 mb-1.5" />
+                      <p className="text-xs font-medium text-slate-700">
+                        Klik untuk memilih foto wajah
+                      </p>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/jpg"
+                        onChange={handleFileChange}
+                        className="hidden"
+                      />
+                    </label>
+                  )}
+
+                  {photoPreview && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-emerald-700">
+                          Preview Foto Siap Diunggah
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPhotoFile(null);
+                            setPhotoPreview(null);
+                          }}
+                          className="text-xs font-medium text-rose-600 hover:text-rose-700 cursor-pointer"
+                        >
+                          Hapus Preview
+                        </button>
+                      </div>
                       <img
                         src={photoPreview}
                         alt="Preview wajah"
-                        className="max-h-36 rounded-lg object-cover mb-2"
+                        className="mx-auto max-h-48 rounded-lg object-contain"
                       />
-                    ) : (
-                      <Upload className="h-6 w-6 text-indigo-500 mb-1.5" />
-                    )}
-                    <p className="text-xs font-medium text-slate-700">
-                      {photoFile ? photoFile.name : 'Klik untuk memilih foto wajah'}
-                    </p>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/jpg"
-                      onChange={handleFileChange}
-                      className="hidden"
-                    />
-                  </label>
+                    </div>
+                  )}
 
                   <button
                     type="submit"
